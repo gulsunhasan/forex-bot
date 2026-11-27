@@ -96,7 +96,9 @@ cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --test-bildirim
 Anahtar yoksa bot **kural tabanlı otomatik yorum** yazar (ücretsiz). Daha iyi yorum için:
 - **Ücretsiz:** Google Gemini. aistudio.google.com/apikey → Create API key (kart istemez). Tablette:
   `echo 'export GEMINI_API_KEY="ANAHTAR"' >> ~/.forexbot.env`. Ücretsiz katmanda web araması yok, gönderilen metin Google'ın ürün geliştirmesinde kullanılabilir.
-- **Ücretli:** Claude (aşağıda), web araması yapar. İkisi de varsa Claude kullanılır.
+- **Ücretli:** Grok (xAI, web + X/Twitter araması): console.x.ai → API key, `echo 'export XAI_API_KEY="ANAHTAR"' >> ~/.forexbot.env`. Varsayılan model `grok-4.7` (`GROK_MODEL` ile değişir).
+- **Ücretli:** Claude (aşağıda), web araması yapar.
+- Birden fazla anahtar varsa Telegram'dan `/yzsec` ile seçilir; seçim yoksa sıra Claude → Grok → Gemini.
 
 #### Claude (ücretli)
 console.anthropic.com → API Keys'ten anahtar alın, tablette kaydedin (ANAHTAR yerine):

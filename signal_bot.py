@@ -52,7 +52,7 @@ import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "6.0"
+SURUM = "6.1"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -410,7 +410,7 @@ def saglik_mesaji() -> str:
     tg_ok = SAGLIK["tg_son_ok"]
     sat.append(f"Telegram: son başarılı gönderim {_sure(simdi - tg_ok) + ' önce' if tg_ok else '-'}"
                f", hata {SAGLIK['tg_hata']}")
-    sat.append(f"Yapay zekâ: {yz.saglayici_adi()}")
+    sat.append(f"Yapay zekâ: {yz_adi()}")
     try:
         bos = shutil.disk_usage(KLASOR).free / 1e9
         log = sum(f.stat().st_size for f in KLASOR.glob("*.log")) / 1e6
@@ -776,7 +776,14 @@ def otomatik_yorum(son_sonuc: list[dict], soru: str = "") -> str:
     return "\n".join(sat)
 
 
-YZ_KUR = ("🤖 Ücretsiz yapay zekâ (Google Gemini) kurulumu:\n"
+YZ_KUR = ("🤖 Yapay zekâ seçenekleri (anahtar tablette ~/.forexbot.env, bana yazma):\n\n"
+          "• Grok (ücretli, web + X araması): console.x.ai → API key\n"
+          "   echo 'export XAI_API_KEY=\"ANAHTAR\"' >> ~/.forexbot.env\n"
+          "   İddaa botunda kullandığın xAI anahtarı burada da çalışır.\n"
+          "• Claude (ücretli, web araması): console.anthropic.com\n"
+          "   echo 'export ANTHROPIC_API_KEY=\"ANAHTAR\"' >> ~/.forexbot.env\n\n"
+          "Birden fazla anahtar varsa /yzsec ile seçersin.\n\n"
+          "🆓 Ücretsiz yapay zekâ (Google Gemini) kurulumu:\n"
           "1) aistudio.google.com/apikey adresine Google hesabınla gir → 'Create API key'.\n"
           "   Kredi kartı istemez, ücretsiz katman günlük sınırlıdır.\n"
           "2) Tablette Termux'ta (ANAHTAR yerine kendi anahtarın):\n"
@@ -787,8 +794,33 @@ YZ_KUR = ("🤖 Ücretsiz yapay zekâ (Google Gemini) kurulumu:\n"
           "Anahtarı bana veya bu sohbete yazma.")
 
 
+def yz_tercih() -> str | None:
+    return durum_oku().get("_yz") or os.environ.get("YZ_SAGLAYICI") or None
+
+
+def yz_adi() -> str:
+    return yz.saglayici_adi(yz_tercih())
+
+
+def yz_secim_mesaji(arg: str) -> tuple[str, dict | None]:
+    mevcut = yz.mevcutlar()
+    if arg:
+        secim = arg.split()[0].lower()
+        if secim not in mevcut:
+            return (f"❗ {secim} için anahtar yok. Kurulum: /yzkur", None)
+        durum = durum_oku()
+        durum["_yz"] = secim
+        durum_yaz(durum)
+        return (f"✅ Yapay zekâ: {yz.AD[secim]}", None)
+    sat = [f"🤖 Şu an: {yz_adi()}", "", "Anahtarı olanlar:"]
+    sat += [f"• {yz.AD[m]}" for m in mevcut] or ["• yok — kural tabanlı yorum kullanılıyor (ücretsiz)"]
+    sat.append("\nAnahtar eklemek için: /yzkur")
+    return ("\n".join(sat), satir_dugmeler([(yz.AD[m].split(" (")[0], f"/yzsec {m}") for m in mevcut], 3)
+            if mevcut else None)
+
+
 def yz_yanit(soru: str, son_sonuc: list[dict]) -> str:
-    cevap = yz.sor(soru, yz_baglami(son_sonuc))
+    cevap = yz.sor(soru, yz_baglami(son_sonuc), tercih=yz_tercih())
     return cevap if cevap is not None else otomatik_yorum(son_sonuc, soru)
 
 
@@ -891,7 +923,7 @@ MENU_KOMUTLARI = [
     ("siyaset", "ABD siyasetçi işlemleri"), ("yz", "Yapay zekâya sor"), ("piyasa", "Yapay zekâ piyasa özeti"),
     ("kasa", "Kasam, kâr/zarar"), ("islemler", "İşlem kayıtlarım"), ("alarmlar", "Fiyat alarmları"),
     ("alarm", "Alarm kur"), ("son", "Son sinyaller"), ("kaldirac", "Kaldıraç testi"), ("vade", "Vade bildirimleri"),
-    ("yzkur", "Ücretsiz yapay zekâ kurulumu"), ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
+    ("yzkur", "Yapay zekâ kurulumu"), ("yzsec", "Yapay zekâ seç"), ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
 ]
 
 YZ_HAZIR = {
@@ -921,7 +953,7 @@ DIGER_DUGMELER = satir_dugmeler([
     ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç", "/kaldirac"),
     ("⏱ Vade bildirimleri", "/vade"), ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"),
     ("➕ Alarm kur", "/alarm"), ("💵 Sermaye gir", "/nakit"), ("🏛 Siyaset", "/siyaset"),
-    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ kurulumu", "/yzkur"), ("❓ Yardım", "/yardim")], 3)
+    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ kurulumu", "/yzkur"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ bildirim
@@ -1243,7 +1275,8 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/sinyal — net AL / BEKLE tablosu\n"
           "/karne — sinyal karnesi (canlı + geçmiş)\n"
           "/rapor — haftalık rapor (pazar günleri otomatik)\n"
-          "/yzkur — ücretsiz yapay zekâ (Gemini) kurulumu\n"
+          "/yzkur — yapay zekâ kurulumu (Gemini ücretsiz, Grok, Claude)\n"
+          "/yzsec — kullanılacak yapay zekâyı seç\n"
           "/son — son sinyaller\n"
           "/tara — 21 sembolde trend taraması\n\n"
           "💼 Kendi işlemlerin (bot işlem açmaz):\n"
@@ -1293,13 +1326,13 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         if arg in YZ_HAZIR:
             arg = YZ_HAZIR[arg]
         if not arg:
-            tg.gonder(f"🤖 Yapay zekâ: {yz.saglayici_adi()}. Bir soru seç ya da yaz: /yz sorunuz",
+            tg.gonder(f"🤖 Yapay zekâ: {yz_adi()}. Bir soru seç ya da yaz: /yz sorunuz",
                       satir_dugmeler([(YZ_HAZIR_AD[k], f"/yz {k}") for k in YZ_HAZIR], 2))
         else:
-            tg.gonder(f"🤖 Düşünüyorum ({yz.saglayici_adi()})...")
+            tg.gonder(f"🤖 Düşünüyorum ({yz_adi()})...")
             tg.gonder(yz_yanit(arg, son_sonuc))
     elif ad == "/piyasa":
-        tg.gonder(f"🤖 Piyasa özeti hazırlanıyor ({yz.saglayici_adi()})...")
+        tg.gonder(f"🤖 Piyasa özeti hazırlanıyor ({yz_adi()})...")
         tg.gonder(yz_yanit(PIYASA_SORUSU, son_sonuc))
     elif ad == "/son":
         tg.gonder(son_sinyaller())
@@ -1332,6 +1365,9 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder(haftalik_rapor(pairs, son_sonuc))
     elif ad == "/yzkur":
         tg.gonder(YZ_KUR)
+    elif ad == "/yzsec":
+        metin, dugme = yz_secim_mesaji(arg)
+        tg.gonder(metin, dugme)
     elif ad in ("/saglik", "/sağlık"):
         tg.gonder(saglik_mesaji())
     elif ad in ("/al", "/sat"):
@@ -1392,7 +1428,7 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     tg.bekleyenleri_atla()
     tg.menu_kur()
     son_sonuc = kontrol(pairs, tg)
-    tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {yz.saglayici_adi()}.\n\n"
+    tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {yz_adi()}.\n\n"
               + durum_tablosu(son_sonuc) + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
     son_kontrol = son_alarm = time.time()
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
