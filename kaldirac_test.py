@@ -36,9 +36,13 @@ def indir(sembol: str, period: str, interval: str, resample: str | None = None) 
     return [{"t": t, "o": r.Open, "h": r.High, "l": r.Low, "c": r.Close} for t, r in zip(df.index, df.itertuples())]
 
 
-def simule(m: list[dict], poz: list[int], kaldirac: float, bas: int, son: int,
+def simule(m: list[dict], poz: list[int], kaldirac_girdi, bas: int, son: int,
            komisyon: float, fonlama_mum: float, spread: float = 0.0) -> dict:
-    """bas..son aralığında hesap eğrisini hesaplar. spread: fiyat oranı olarak gidiş-dönüş."""
+    """bas..son aralığında hesap eğrisini hesaplar. spread: fiyat oranı olarak gidiş-dönüş.
+    kaldirac_girdi: sabit sayı ya da her mum için liste (girişteki değer işlem boyunca sabit)."""
+    seri = kaldirac_girdi if isinstance(kaldirac_girdi, list) else None
+    kaldirac = 1.0 if seri else kaldirac_girdi
+    ort_k = []
     hesap, tepe, dd = 1.0, 1.0, 0.0
     p, giris, teminat = 0, 0.0, 0.0
     islem = kazanan = likidasyon = 0
@@ -69,21 +73,29 @@ def simule(m: list[dict], poz: list[int], kaldirac: float, bas: int, son: int,
                 kazanan += kar > 0
                 p = 0
             if hedef != 0:  # gir
+                if seri:
+                    kaldirac = seri[i]
+                    ort_k.append(kaldirac)
                 teminat = hesap
                 hesap -= teminat * kaldirac * (komisyon + spread / 2)
                 p, giris = hedef, c
     if p != 0:  # dönem sonu: açık pozisyonu kapat
         hesap += teminat * kaldirac * p * (m[son - 1]["c"] / giris - 1)
     return {"toplam": hesap - 1, "dd": dd, "islem": islem, "likidasyon": likidasyon,
-            "isabet": kazanan / max(islem - likidasyon, 1)}
+            "isabet": kazanan / max(islem - likidasyon, 1),
+            "ort_k": sum(ort_k) / len(ort_k) if ort_k else kaldirac}
 
 
-def tablo(baslik: str, m, poz, kaldiraclar, bas, son, **maliyet_fn):
+def tablo(baslik: str, m, poz, kaldiraclar, bas, son, oto=None, **maliyet_fn):
     print(f"\n=== {baslik} | {m[bas]['t']:%Y-%m-%d} → {m[son - 1]['t']:%Y-%m-%d} ===")
     print(f"{'Kaldıraç':>8} {'Toplam':>9} {'MaksDüşüş':>10} {'İşlem':>6} {'İsabet':>7} {'Likidasyon':>11}")
-    for k in kaldiraclar:
-        r = simule(m, poz, k, bas, son, **maliyet_fn["fn"](k))
-        print(f"{k:>7g}x {r['toplam']:>+9.0%} {r['dd']:>10.0%} {r['islem']:>6} {r['isabet']:>7.0%} {r['likidasyon']:>11}")
+    satirlar = [(f"{k:>7g}x", k, maliyet_fn["fn"](k)) for k in kaldiraclar]
+    if oto:
+        satirlar.append(("    oto", oto, maliyet_fn["fn"](2)))  # kaldıraçlı maliyet (fonlama) uygulanır
+    for ad, k, mal in satirlar:
+        r = simule(m, poz, k, bas, son, **mal)
+        ek = f"  (ort. {r['ort_k']:.1f}x)" if isinstance(k, list) else ""
+        print(f"{ad:>8} {r['toplam']:>+9.0%} {r['dd']:>10.0%} {r['islem']:>6} {r['isabet']:>7.0%} {r['likidasyon']:>11}{ek}")
 
 
 def donemler(m, sinirlar):
@@ -110,11 +122,12 @@ def kripto(coins: list[str]):
     for coin in coins:
         m = indir(f"{coin}-USD", "10y", "1d")
         poz, _ = strateji.kripto_pozisyonlar(m)
-        tablo(f"{coin} tüm dönem", m, poz, kaldiraclar, 200, len(m), fn=maliyet)
+        oto = strateji.oto_kaldirac_serisi(m, 365, **strateji.OTO_KALDIRAC["kripto"])
+        tablo(f"{coin} tüm dönem", m, poz, kaldiraclar, 200, len(m), oto=oto, fn=maliyet)
         for ad, b, s in donemler(m, [("2019–21", "2019-01-01", "2022-01-01"),
                                      ("2022–23", "2022-01-01", "2024-01-01"),
                                      ("2024–26", "2024-01-01", "2027-01-01")]):
-            tablo(f"{coin} {ad}", m, poz, kaldiraclar, b, s, fn=maliyet)
+            tablo(f"{coin} {ad}", m, poz, kaldiraclar, b, s, oto=oto, fn=maliyet)
 
 
 def forex(pairs: list[str], spread_pip: float):
@@ -130,10 +143,11 @@ def forex(pairs: list[str], spread_pip: float):
         def maliyet(k, spread=spread):
             return {"komisyon": 0.0, "fonlama_mum": 0.0, "spread": spread}
 
+        oto = strateji.oto_kaldirac_serisi(m, 6 * 260, **strateji.OTO_KALDIRAC["forex"])
         yari = (200 + len(m)) // 2
-        tablo(f"{pair} tüm dönem", m, poz, kaldiraclar, 200, len(m), fn=maliyet)
-        tablo(f"{pair} 1. yarı", m, poz, kaldiraclar, 200, yari, fn=maliyet)
-        tablo(f"{pair} 2. yarı", m, poz, kaldiraclar, yari, len(m), fn=maliyet)
+        tablo(f"{pair} tüm dönem", m, poz, kaldiraclar, 200, len(m), oto=oto, fn=maliyet)
+        tablo(f"{pair} 1. yarı", m, poz, kaldiraclar, 200, yari, oto=oto, fn=maliyet)
+        tablo(f"{pair} 2. yarı", m, poz, kaldiraclar, yari, len(m), oto=oto, fn=maliyet)
 
 
 def main():

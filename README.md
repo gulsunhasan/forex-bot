@@ -2,24 +2,39 @@
 
 Fiyatları izler, sinyal değişince **Telegram'dan** haber verir. **İşlem açmaz**, alım satım kararı sizindir. Yatırım tavsiyesi değildir.
 
-| | Strateji | Zaman dilimi | Durum |
+Her parite için **kısa / orta / uzun vade** sinyali, ve her sinyalde **botun kaldıraç önerisi (x)**, stop ve %1 risk pozisyon büyüklüğü.
+
+| Vade | Kripto (BTC, ETH, SOL), sadece long | Test sonucu | Forex (EURUSD, GBPUSD, USDJPY) |
 |---|---|---|---|
-| **Kripto** (BTC, ETH, SOL) | Fiyat SMA200 üstündeyse AL, zirveden %15 düşerse veya SMA200 altına inerse ÇIK. Short yok. | Günlük | **Ana sinyal**: 2022–23 ve 2024–26 testlerinde 3 coinde de pozitif |
-| **Forex** (EURUSD, GBPUSD, USDJPY) | SMA20/50 yönü + ADX>20 + SMA200 + MACD onayı, güç puanı 0–4 | 4 saatlik | **Bilgi amaçlı**: testlerde kanıtlanmış avantajı yok |
+| Kısa | 4 saatlik, SMA200 + %7 stop | zayıf: BTC'de zararda, ETH'de kârlı (2 yıl veri) | 1 saatlik |
+| Orta | günlük, SMA50 + %10 stop | 9 dönemin 9'unda kârlı, düşüş %26–72 | 4 saatlik |
+| Uzun | günlük, SMA200 + %15 stop (**ana sinyal**) | 9 dönemin 9'unda kârlı, düşüş %18–58 | günlük |
 
-Telegram komutları: `/durum` · `/son` · `/kaldirac` · `/yardim`. Her gün saat 09:00'da özet gönderir.
+Forex kuralı (SMA20/50 + ADX + SMA200 + MACD) tüm vadelerde **bilgi amaçlıdır**; testlerde kanıtlanmış avantajı yok.
 
-### Kaldıraç ve risk
-Her sinyalde: kaldıraçsız pozisyon büyüklüğü (hesabın %1'i riske), 2x/3x'te stopta hesap kaybı ve yaklaşık likidasyon fiyatı. Forexte %1 risk için gereken pozisyon büyüklüğü.
+### Bot kaç x diyor?
+`hedef oynaklık ÷ son 30 mumun oynaklığı`. Kripto: hedef yıllık %50, tavan 2x. Forex: hedef %10, tavan 10x. 1x'in altı çıkarsa "kaldıraç yok, sermayenin şu kadarıyla spot" der.
 
-`kaldirac_test.py` sonucu (geçmiş veri, maliyet dahil):
+`kaldirac_test.py` sonucu (geçmiş veri, maliyet ve likidasyon dahil):
 
-| | 1x | 2x | 3x | 5x |
-|---|---|---|---|---|
-| Kripto (BTC/ETH/SOL) | tüm dönemlerde pozitif, düşüş %18–58 | ETH'de getiri arttı, SOL 2024–26'da azaldı; düşüş %32–86 | SOL'de hesap sıfırlandı | 3 coinde de hesap sıfırlandı |
+| Kripto uzun vade | 1x | 2x | 3x | 5x | oto |
+|---|---|---|---|---|---|
+| BTC/ETH/SOL | hepsi kârlı, düşüş %18–58 | ETH'de arttı, SOL 2024–26'da azaldı; düşüş %32–86 | SOL'de hesap sıfırlandı | 3 coinde de sıfırlandı | ort. 0,3–1,2x, likidasyon yok, düşüş genelde azaldı, getiri bazen azaldı |
 
-Forex 1x: −%13…+%4 (avantaj yok). 10x: çoğu paritede −%17…−%84. 30x: −%45…−%100.
-İsabet oranı %20–50; **%100'e yakın başarı oranı olan sistem yok.**
+Forex 1x: −%13…+%4. 10x: çoğu paritede −%17…−%84. 30x: −%45…−%100. Oto: avantaj yok.
+İsabet oranı %20–50; **%100'e yakın başarı oranı olan sistem yok.** Oto kaldıraç kâr artırıcı değil, risk frenidir.
+
+### Telegram komutları
+| Komut | Ne yapar |
+|---|---|
+| `/durum` | tüm pariteler, 3 vade |
+| `/detay BTC` | bir paritenin ayrıntısı: stop, kaldıraç, risk |
+| `/son` | son sinyaller |
+| `/kaldirac` | kaldıraç testi özeti |
+| `/vade`, `/kapat kisa`, `/ac kisa` | vade bildirimlerini aç/kapat |
+| `/guncelle` | GitHub'dan günceller, yeni kod açılmazsa eski sürüme döner, botu yeniden başlatır |
+
+Her gün saat 09:00'da özet gönderir. Bot çökerse `baslat.sh` içindeki bekçi 30 sn sonra yeniden başlatır.
 
 ---
 
@@ -63,6 +78,7 @@ cd ~/forex-bot && ./baslat.sh
 Telegram'a "✅ Sinyal botu başladı" mesajı gelir. Durdurmak için `./durdur.sh`. (Bu iki betik Mac'te de çalışır.)
 
 ### 5. Güncelleme
+Telegram'dan `/guncelle` yazın. Ya da tablette:
 ```bash
 cd ~/forex-bot && ./durdur.sh && git pull && ./baslat.sh
 ```
@@ -80,5 +96,5 @@ Android ayarlarında Termux için **pil optimizasyonunu kapatın**, yoksa sistem
 - `signal_bot.py`: bot (saf Python, ek kütüphane yok)
 - `strateji.py`: kurallar (bot ve testler aynı dosyayı kullanır)
 - `gostergeler.py`: SMA, EMA, RSI, MACD, ATR, ADX
-- `kripto_test.py`, `forex_test.py`, `backtest.py`: geçmiş testler (Mac'te; pandas/yfinance gerekir)
+- `kripto_test.py`, `forex_test.py`, `vade_test.py`, `kaldirac_test.py`, `backtest.py`: geçmiş testler (Mac'te; pandas/yfinance gerekir)
 - `baslat.sh`, `durdur.sh`: Termux başlat/durdur

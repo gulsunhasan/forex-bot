@@ -89,17 +89,17 @@ def forex_pozisyonlar(mumlar: list[dict], fast=20, slow=50, adx_min=20, trend=Tr
 
 # ---------------------------------------------------------------- kripto
 
-def kripto_pozisyonlar(mumlar: list[dict], stop: float = 0.15) -> tuple[list[int], dict]:
+def kripto_pozisyonlar(mumlar: list[dict], stop: float = 0.15, sma_n: int = 200) -> tuple[list[int], dict]:
     """
-    Günlük mumlar, sadece long:
-      - Fiyat SMA200 üstündeyse AL
-      - Zirveden %15 düşerse ÇIK; eski zirve aşılana kadar bekle
-      - Fiyat SMA200 altına inerse ÇIK
+    Sadece long (varsayılan: günlük mum, SMA200, %15 stop = uzun vade ana sinyal):
+      - Fiyat SMA(sma_n) üstündeyse AL
+      - Zirveden %stop düşerse ÇIK; eski zirve aşılana kadar bekle
+      - Fiyat SMA(sma_n) altına inerse ÇIK
     """
     c = [m["c"] for m in mumlar]
     h = [m["h"] for m in mumlar]
     l = [m["l"] for m in mumlar]
-    s200 = g.sma(c, 200)
+    s200 = g.sma(c, sma_n)
     poz = [0] * len(c)
     icinde, bekle, zirve, bekle_zirve = False, False, 0.0, 0.0
     neden = ""
@@ -108,7 +108,7 @@ def kripto_pozisyonlar(mumlar: list[dict], stop: float = 0.15) -> tuple[list[int
         neden = ""
         if not trend:
             if icinde:
-                neden = "fiyat 200 günlük ortalamanın altına indi"
+                neden = f"fiyat SMA{sma_n} altına indi"
             icinde, bekle = False, False
         elif icinde:
             zirve = max(zirve, f)
@@ -121,7 +121,7 @@ def kripto_pozisyonlar(mumlar: list[dict], stop: float = 0.15) -> tuple[list[int
                 neden = "eski zirve aşıldı, trend devam ediyor"
         else:
             icinde, zirve = True, f
-            neden = "fiyat 200 günlük ortalamanın üstüne çıktı"
+            neden = f"fiyat SMA{sma_n} üstüne çıktı"
         poz[i] = 1 if icinde else 0
     rs, ax = g.rsi(c), g.adx(h, l, c)
     detay = {
@@ -131,6 +131,21 @@ def kripto_pozisyonlar(mumlar: list[dict], stop: float = 0.15) -> tuple[list[int
         "bekle_zirve": bekle_zirve if bekle else None,
     }
     return poz, detay
+
+
+# ---------------------------------------------------------------- vadeler
+# Kısa / orta / uzun vade. Parametreler test ÖNCESİ, orantılı olarak seçildi
+# (parametre avcılığı yok). Sonuçlar: vade_test.py
+
+KRIPTO_VADELER = {
+    "kisa": dict(interval="4h", sma_n=200, stop=0.07),   # SMA200 (4s) ≈ 33 gün
+    "orta": dict(interval="1d", sma_n=50, stop=0.10),
+    "uzun": dict(interval="1d", sma_n=200, stop=0.15),   # ana sinyal
+}
+FOREX_VADELER = {"kisa": "1h", "orta": "4h", "uzun": "1d"}  # hepsinde D_adx_trend_macd
+VADE_AD = {"kisa": "Kısa vade", "orta": "Orta vade", "uzun": "Uzun vade"}
+BAR_YIL_KRIPTO = {"1h": 24 * 365, "4h": 6 * 365, "1d": 365}
+BAR_YIL_FOREX = {"1h": 24 * 260, "4h": 6 * 260, "1d": 260}
 
 
 # ---------------------------------------------------------------- risk / kaldıraç
@@ -165,3 +180,35 @@ def risk_pozisyonu(fiyat: float, stop: float, risk: float = 0.01) -> float:
     pozisyon büyüklüğü / sermaye oranı (1'in üstü = o kadar kaldıraç gerekir)."""
     mesafe = abs(fiyat - stop) / fiyat
     return risk / mesafe if mesafe > 0 else 0.0
+
+
+# Oynaklığa göre kaldıraç: piyasa sakinken biraz artırır, hareketliyken azaltır.
+# Hedef ve tavan test ÖNCESİ seçildi; sonuç: kaldirac_test.py ("oto" satırı).
+OTO_KALDIRAC = {
+    "kripto": dict(hedef=0.50, tavan=2.0),   # yıllık %50 oynaklık hedefi, en fazla 2x
+    "forex": dict(hedef=0.10, tavan=10.0),   # yıllık %10 oynaklık hedefi, en fazla 10x
+}
+
+
+def oynaklik(kapanislar: list[float], bar_yil: int, n: int = 30) -> float | None:
+    """Son n mumun yıllık oynaklığı (kapanıştan kapanışa)."""
+    if len(kapanislar) < n + 1:
+        return None
+    r = [kapanislar[i] / kapanislar[i - 1] - 1 for i in range(len(kapanislar) - n, len(kapanislar))]
+    ort = sum(r) / n
+    sd = (sum((x - ort) ** 2 for x in r) / (n - 1)) ** 0.5
+    return sd * bar_yil ** 0.5
+
+
+def oto_kaldirac(kapanislar: list[float], bar_yil: int, hedef: float, tavan: float) -> float:
+    """Hedef oynaklık / gerçekleşen oynaklık, 0.1x ile tavan arasında, 0.1'e yuvarlı."""
+    v = oynaklik(kapanislar, bar_yil)
+    if not v:
+        return 1.0
+    return round(max(0.1, min(tavan, hedef / v)), 1)
+
+
+def oto_kaldirac_serisi(mumlar: list[dict], bar_yil: int, hedef: float, tavan: float) -> list[float]:
+    """Her mum için o ana kadarki veriyle hesaplanan kaldıraç (backtest için, ileriye bakmaz)."""
+    c = [m["c"] for m in mumlar]
+    return [oto_kaldirac(c[max(0, i - 40):i + 1], bar_yil, hedef, tavan) for i in range(len(c))]
