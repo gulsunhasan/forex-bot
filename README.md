@@ -7,7 +7,19 @@ Fiyatları izler, sinyal değişince **Telegram'dan** haber verir. **İşlem aç
 | **Kripto** (BTC, ETH, SOL) | Fiyat SMA200 üstündeyse AL, zirveden %15 düşerse veya SMA200 altına inerse ÇIK. Short yok. | Günlük | **Ana sinyal**: 2022–23 ve 2024–26 testlerinde 3 coinde de pozitif |
 | **Forex** (EURUSD, GBPUSD, USDJPY) | SMA20/50 yönü + ADX>20 + SMA200 + MACD onayı, güç puanı 0–4 | 4 saatlik | **Bilgi amaçlı**: testlerde kanıtlanmış avantajı yok |
 
-Telegram komutları: `/durum` · `/son` · `/yardim`. Her gün saat 09:00'da özet gönderir.
+Telegram komutları: `/durum` · `/son` · `/kaldirac` · `/yardim`. Her gün saat 09:00'da özet gönderir.
+
+### Kaldıraç ve risk
+Her sinyalde: kaldıraçsız pozisyon büyüklüğü (hesabın %1'i riske), 2x/3x'te stopta hesap kaybı ve yaklaşık likidasyon fiyatı. Forexte %1 risk için gereken pozisyon büyüklüğü.
+
+`kaldirac_test.py` sonucu (geçmiş veri, maliyet dahil):
+
+| | 1x | 2x | 3x | 5x |
+|---|---|---|---|---|
+| Kripto (BTC/ETH/SOL) | tüm dönemlerde pozitif, düşüş %18–58 | ETH'de getiri arttı, SOL 2024–26'da azaldı; düşüş %32–86 | SOL'de hesap sıfırlandı | 3 coinde de hesap sıfırlandı |
+
+Forex 1x: −%13…+%4 (avantaj yok). 10x: çoğu paritede −%17…−%84. 30x: −%45…−%100.
+İsabet oranı %20–50; **%100'e yakın başarı oranı olan sistem yok.**
 
 ---
 

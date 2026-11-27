@@ -131,3 +131,37 @@ def kripto_pozisyonlar(mumlar: list[dict], stop: float = 0.15) -> tuple[list[int
         "bekle_zirve": bekle_zirve if bekle else None,
     }
     return poz, detay
+
+
+# ---------------------------------------------------------------- risk / kaldıraç
+# Bu fonksiyonlar sinyali değiştirmez; yalnızca "ne kadar risk alırsan stopta ne
+# kaybedersin" hesabını yapar. Test sonuçları: kaldirac_test.py
+
+BAKIM_TEMINATI = 0.005
+
+
+def likidasyon_fiyati(giris: float, kaldirac: float, yon: int = 1) -> float | None:
+    """Tüm hesabın teminat olduğu basit modelde yaklaşık likidasyon fiyatı."""
+    if kaldirac <= 1:
+        return None
+    return giris * (1 - yon * (1 / kaldirac - BAKIM_TEMINATI))
+
+
+def kaldirac_tablosu(fiyat: float, stop: float, kaldiraclar=(1, 2, 3), yon: int = 1) -> list[dict]:
+    """Her kaldıraç için: stop çalışırsa hesap kaybı ve likidasyon fiyatı.
+    Likidasyon stop'tan önce geliyorsa 'stop_once_likide' True olur."""
+    mesafe = abs(fiyat - stop) / fiyat
+    out = []
+    for k in kaldiraclar:
+        lk = likidasyon_fiyati(fiyat, k, yon)
+        once = lk is not None and (lk - stop) * yon >= 0
+        out.append({"kaldirac": k, "stopta_kayip": min(mesafe * k, 1.0), "likidasyon": lk,
+                    "stop_once_likide": once})
+    return out
+
+
+def risk_pozisyonu(fiyat: float, stop: float, risk: float = 0.01) -> float:
+    """Stop çalışınca hesabın en fazla `risk` kadarını kaybetmek için
+    pozisyon büyüklüğü / sermaye oranı (1'in üstü = o kadar kaldıraç gerekir)."""
+    mesafe = abs(fiyat - stop) / fiyat
+    return risk / mesafe if mesafe > 0 else 0.0

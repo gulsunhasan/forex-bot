@@ -7,7 +7,7 @@ Stratejiler (strateji.py, geçmiş testleri: kripto_test.py, forex_test.py):
   Forex (bilgi amaçlı): 4 saatlik mum, SMA20/50 + ADX>20 + SMA200 + MACD onayı.
                         Testlerde kanıtlanmış bir avantajı YOK; mesajlarda bu belirtilir.
 
-Telegram komutları:  /durum  /son  /yardim
+Telegram komutları:  /durum  /son  /kaldirac  /yardim
 Her gün saat 09:00'da durum özeti gönderir.
 
 Ortam değişkenleri (Termux'ta ~/.forexbot.env dosyasında):
@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # strateji.py / gostergeler.py her durumda bulunsun
 import strateji  # noqa: E402
 
-SURUM = "2.0"
+SURUM = "2.1"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -46,6 +46,8 @@ VARSAYILAN_KRIPTO = "BTC,ETH,SOL"
 VARSAYILAN_FOREX = "EURUSD,GBPUSD,USDJPY"
 KONTROL_SN = 15 * 60          # 15 dakikada bir veri kontrolü
 OZET_SAATI = 9                # her gün 09:00 özet
+RISK = 0.01                   # işlem başı önerilen risk: hesabın %1'i
+HATA_UYARI = 3                # bir parite art arda bu kadar hata verirse Telegram'a uyarı
 FOREX_AYAR = strateji.FOREX_VARYANTLAR["D_adx_trend_macd"]
 
 KRIPTOLAR = {"BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "ADA", "AVAX", "LTC", "DOT", "LINK", "TRX"}
@@ -136,6 +138,39 @@ def fy(pair: str, f: float | None) -> str:
     return f"{f:.3f}" if "JPY" in pair.upper() else f"{f:.5f}"
 
 
+def kripto_risk_satirlari(a: dict) -> list[str]:
+    p, f, stop = a["pair"], a["fiyat"], a["stop"]
+    tablo = strateji.kaldirac_tablosu(f, stop, (1, 2, 3))
+    oran = min(strateji.risk_pozisyonu(f, stop, RISK), 1.0)
+    sat = [f"💼 Kaldıraçsız: stop şu an %{tablo[0]['stopta_kayip'] * 100:.0f} aşağıda. "
+           f"Hesabın sadece %{RISK * 100:.0f}'ini riske atmak için en fazla sermayenin %{oran * 100:.0f} kadarıyla girilir."]
+    parca = []
+    for t in tablo[1:]:
+        lk = "stoptan ÖNCE likide!" if t["stop_once_likide"] else f"likidasyon {fy(p, t['likidasyon'])}"
+        parca.append(f"{t['kaldirac']}x → stopta hesap −%{t['stopta_kayip'] * 100:.0f}, {lk}")
+    sat.append("⚡ Kaldıraçlı: " + " | ".join(parca))
+    sat.append("   Testte 2x getiriyi ETH'de artırdı, SOL'de 2024–26'da azalttı; düşüş %86'ya çıktı. 3x+ hesabı sıfırlayabildi.")
+    return sat
+
+
+KALDIRAC_BILGI = (
+    "⚡ Kaldıraç testi (kaldirac_test.py, geçmiş veri)\n\n"
+    "Kripto, trend + %15 stop, BTC/ETH/SOL:\n"
+    "• 1x (spot): tüm dönemlerde pozitif, maks. düşüş %18–58\n"
+    "• 2x: ETH'de getiri arttı, BTC'de 1x'e yakın, SOL 2024–26'da azaldı; düşüş %32–86\n"
+    "• 3x: SOL'de hesap sıfırlandı (likidasyon), BTC'de düşüş %96\n"
+    "• 5x: 3 coinin 3'ünde de tüm dönemde hesap sıfırlandı\n\n"
+    "Forex, 4 saatlik kural, 5 parite:\n"
+    "• 1x: −%13…+%4, kanıtlanmış avantaj yok\n"
+    "• 10x: çoğu paritede −%17…−%84\n"
+    "• 30x: −%45…−%100, 2 paritede hesap sıfırlandı\n\n"
+    "İsabet oranı %20–50 arası; %100'e yakın sistem yok.\n"
+    "Kazanç az sayıda büyük trendden gelir, kaldıraç bu trendlere\n"
+    "ulaşmadan hesabı bitirebilir. Genel risk kuralı: işlem başı\n"
+    f"hesabın en fazla %{RISK * 100:.0f}'i. Yatırım tavsiyesi değildir."
+)
+
+
 IKON = {"LONG": "🟢", "SHORT": "🔴", "NAKİT": "⚪"}
 EYLEM = {"LONG": "AL (LONG)", "SHORT": "SAT (SHORT)", "NAKİT": "ÇIK / NAKİTTE BEKLE"}
 
@@ -149,13 +184,19 @@ def sinyal_mesaji(a: dict, test: bool = False) -> str:
     if kripto_mu(p):
         if a["durum"] == "LONG" and a.get("stop"):
             satirlar.append(f"İz süren stop: {fy(p, a['stop'])} (zirve {fy(p, a['zirve'])} −%15)")
+            satirlar += kripto_risk_satirlari(a)
         satirlar.append(f"SMA200: {fy(p, a['sma200'])} | RSI {a['rsi']:.0f} | ADX {a['adx']:.0f}")
         satirlar.append("Strateji: trend + %15 stop (geçmiş testlerde tüm dönemlerde pozitif)")
     else:
         if a["durum"] != "NAKİT" and a.get("stop") is None and a.get("atr"):
             yon = 1 if a["durum"] == "LONG" else -1
-            satirlar.append(f"Öneri stop (2×ATR): {fy(p, a['fiyat'] - yon * 2 * a['atr'])}"
+            stop = a['fiyat'] - yon * 2 * a['atr']
+            satirlar.append(f"Öneri stop (2×ATR): {fy(p, stop)}"
                             f" | hedef (3×ATR): {fy(p, a['fiyat'] + yon * 3 * a['atr'])}")
+            buyukluk = strateji.risk_pozisyonu(a["fiyat"], stop, RISK)
+            satirlar.append(f"💼 Hesabın %{RISK * 100:.0f}'i riske: pozisyon = sermaye × {buyukluk:.1f}"
+                            f" (≈{buyukluk:.0f}x kaldıraç).")
+            satirlar.append("⚡ Testte kaldıraç kaybı büyüttü: 10x'te çoğu paritede −%17…−%84, 30x'te −%45…−%100.")
         satirlar.append(f"Güç puanı: {a['puan']}/4 | ADX {a['adx']:.0f} | RSI {a['rsi']:.0f}")
         satirlar.append("⚠️ Forex sinyali bilgi amaçlıdır; testlerde kanıtlanmış avantajı yok.")
     satirlar.append(f"Mum: {a['zaman']}")
@@ -266,6 +307,9 @@ def hepsini_analiz_et(pairs: list[str]) -> list[dict]:
     return out
 
 
+HATA_SAYACI: dict[str, int] = {}
+
+
 def kontrol(pairs: list[str], tg: Telegram) -> list[dict]:
     durum = durum_oku()
     sonuclar = hepsini_analiz_et(pairs)
@@ -273,7 +317,13 @@ def kontrol(pairs: list[str], tg: Telegram) -> list[dict]:
     for a in sonuclar:
         if "hata" in a:
             print(f"  {a['pair']}: HATA — {a['hata']}")
+            HATA_SAYACI[a["pair"]] = HATA_SAYACI.get(a["pair"], 0) + 1
+            if HATA_SAYACI[a["pair"]] == HATA_UYARI:
+                tg.gonder(f"❗ {a['pair']}: art arda {HATA_UYARI} kontrolde veri alınamadı.\n{a['hata']}\n"
+                          "Bot çalışıyor, sorun düzelince otomatik devam eder.")
             continue
+        if HATA_SAYACI.pop(a["pair"], 0) >= HATA_UYARI:
+            tg.gonder(f"✅ {a['pair']}: veri yeniden alınıyor.")
         anahtar = f"{a['pair']}_v2"
         eski = durum.get(anahtar)
         print(f"  {a['pair']:7} {a['durum']:5} {fy(a['pair'], a['fiyat'])}"
@@ -287,7 +337,9 @@ def kontrol(pairs: list[str], tg: Telegram) -> list[dict]:
             with LOG_DOSYASI.open("a") as f:
                 f.write(f"{datetime.now():%Y-%m-%d %H:%M}\t{a['pair']}\t{a['durum']}\t{a['fiyat']}\t{a.get('neden', '')}\n")
         durum[anahtar] = {"durum": a["durum"], "zaman": a["zaman"]}
-    DURUM_DOSYASI.write_text(json.dumps(durum, indent=2))
+    gecici = DURUM_DOSYASI.with_suffix(".tmp")  # yarım yazılmış dosya kalmasın
+    gecici.write_text(json.dumps(durum, indent=2))
+    os.replace(gecici, DURUM_DOSYASI)
     return sonuclar
 
 
@@ -309,9 +361,11 @@ def son_sinyaller(n: int = 8) -> str:
 YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/durum — tüm paritelerin anlık durumu\n"
           "/son — son sinyaller\n"
+          "/kaldirac — kaldıraç testi sonuçları ve risk\n"
           "/yardim — bu mesaj\n\n"
           "Kripto (BTC, ETH, SOL): günlük trend + %15 stop — ana sinyal.\n"
           "Forex: 4 saatlik SMA + ADX/SMA200/MACD — bilgi amaçlı.\n"
+          "Sinyallerde kaldıraçsız pozisyon önerisi ve 2x/3x risk satırı vardır.\n"
           "Bot işlem açmaz; yatırım tavsiyesi değildir.")
 
 
@@ -329,6 +383,8 @@ def calis(pairs: list[str], tg: Telegram) -> None:
                     tg.gonder(durum_tablosu(son_sonuc))
                 elif k == "/son":
                     tg.gonder(son_sinyaller())
+                elif k in ("/kaldirac", "/risk"):
+                    tg.gonder(KALDIRAC_BILGI)
                 else:  # /start, /yardim, /help ve bilinmeyenler
                     tg.gonder(YARDIM)
             if time.time() - son_kontrol >= KONTROL_SN:
