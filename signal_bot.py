@@ -45,6 +45,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # strateji.py / gostergeler.py her durumda bulunsun
+import evren  # noqa: E402
 import gecmis  # noqa: E402
 import karne  # noqa: E402
 import kasa  # noqa: E402
@@ -52,13 +53,13 @@ import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "6.2"
+SURUM = "7.0"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
 
 VARSAYILAN_KRIPTO = "BTC,ETH,SOL"
-VARSAYILAN_FOREX = "EURUSD,GBPUSD,USDJPY"
+VARSAYILAN_FOREX = "EURUSD,GBPUSD,USDJPY,AUDUSD,USDCAD,USDCHF,USDTRY,EURTRY"
 VARSAYILAN_ENDEKS = "BIST100,DAX,SP500,NASDAQ,ALTIN"
 KONTROL_SN = 15 * 60          # 15 dakikada bir veri kontrolü
 OZET_SAATI = 9                # her gün 09:00 özet
@@ -77,8 +78,8 @@ VADE_NOTU = {
     ("kripto", "orta"): "Test: 9 dönemin 9'unda kârlı, ama düşüş %26–72'ye kadar.",
     ("kripto", "uzun"): "Test: 9 dönemin 9'unda kârlı, düşüş %18–58. Ana sinyal.",
     ("endeks", "kisa"): "⚠️ Test: karışık; 4 saatlikte endeksler çoğunlukla al-tuttan geride.",
-    ("endeks", "orta"): "Test: endekslerde al-tuttan AZ kazandırdı, sadece düşüşleri azalttı. Risk göstergesi.",
-    ("endeks", "uzun"): "Test: endekslerde al-tuttan AZ kazandırdı (S&P500 +%90 / al-tut +%192), düşüşü %34→%21 azalttı.",
+    ("endeks", "orta"): "Test: endeks ve büyük hisselerde kârlı ama al-tuttan AZ kazandırdı (0/28); düşüşü azalttı. Risk göstergesi.",
+    ("endeks", "uzun"): "Test: endeks ve büyük hisselerde al-tuttan AZ kazandırdı (S&P500 +%90 / al-tut +%192); düşüşü azalttı.",
     ("forex", "kisa"): "⚠️ Forex: bilgi amaçlı, testlerde kanıtlanmış avantajı yok.",
     ("forex", "orta"): "⚠️ Forex: bilgi amaçlı, testlerde kanıtlanmış avantajı yok.",
     ("forex", "uzun"): "⚠️ Forex: bilgi amaçlı, testlerde kanıtlanmış avantajı yok.",
@@ -90,6 +91,7 @@ ENDEKSLER = {
     "DOW": "^DJI", "FTSE": "^FTSE", "NIKKEI": "^N225", "ALTIN": "GC=F", "GUMUS": "SI=F", "PETROL": "BZ=F",
 }
 
+TEST_EDILEN_COINLER = {"BTC", "ETH", "SOL"}
 KRIPTOLAR = {"BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "ADA", "AVAX", "LTC", "DOT", "LINK", "TRX"}
 
 try:  # Mac'teki python.org kurulumunda sertifika eksik olabiliyor
@@ -101,18 +103,33 @@ except ImportError:
 
 # ================================================================ veri
 
+BIST_SET, ABD_SET = set(evren.BIST), set(evren.ABD)
+ALMANYA_SET = {x.split(".")[0] for x in evren.ALMANYA}
+BINANCE_SET: set[str] = set()  # geniş taramada güncellenir
+
+
 def ticker(pair: str) -> str:
-    p = pair.upper().replace("/", "").replace("&", "")
+    """Kullanıcının yazdığı sembol → Yahoo sembolü (kripto 'XXX-USD', forex 'XXXYYY=X', BIST '.IS')."""
+    p = pair.upper().replace("/", "").replace("&", "").strip()
     if p in ENDEKSLER:
         return ENDEKSLER[p]
-    if "-" in p or p.startswith("^") or "." in p or p.endswith("=F"):
+    if "-" in p or p.startswith("^") or "." in p or "=" in p:
         return p
+    if p.endswith("USDT") and p[:-4] in (KRIPTOLAR | BINANCE_SET):
+        return f"{p[:-4]}-USD"
     if p in KRIPTOLAR:
         return f"{p}-USD"
-    for k in KRIPTOLAR:
-        if p.startswith(k) and p[len(k):] in ("USD", "USDT"):
-            return f"{k}-USD"
-    return f"{p}=X"
+    if len(p) == 6 and p[:3] in evren.FX_KODLAR and p[3:] in evren.FX_KODLAR:
+        return f"{p}=X"
+    if p in BIST_SET:
+        return f"{p}.IS"
+    if p in ALMANYA_SET:
+        return f"{p}.DE"
+    if p in ABD_SET:
+        return p
+    if p in BINANCE_SET:
+        return f"{p}-USD"
+    return p  # bilinmeyen: ABD hissesi gibi dene
 
 
 def kripto_mu(pair: str) -> bool:
@@ -120,6 +137,7 @@ def kripto_mu(pair: str) -> bool:
 
 
 def endeks_mi(pair: str) -> bool:
+    """Borsa endeksi, hisse veya emtia (kripto ve forex dışı her şey)."""
     t = ticker(pair)
     return not t.endswith("-USD") and not t.endswith("=X")
 
@@ -240,7 +258,7 @@ def fy(pair: str, f: float | None) -> str:
     if f is None:
         return "-"
     if tur(pair) != "forex":
-        return f"{f:,.2f}" if f >= 1 else f"{f:.5f}"
+        return f"{f:,.2f}" if f >= 1 else f"{f:.6g}"
     return f"{f:.3f}" if "JPY" in pair.upper() else f"{f:.5f}"
 
 
@@ -331,7 +349,10 @@ def sinyal_mesaji(a: dict, test: bool = False, yeni: bool = False) -> str:
         satirlar.append(f"Güç puanı: {a['puan']}/4 | ADX {a['adx']:.0f} | RSI {a['rsi']:.0f}")
     if a["durum"] != "NAKİT":
         satirlar += kaldirac_satirlari(a)
-    satirlar.append(VADE_NOTU[(tur(p), a["vade"])])
+    if kripto_mu(p) and coin_adi(p) not in TEST_EDILEN_COINLER and a["vade"] != "kisa":
+        satirlar.append("⚠️ Bu coin için test YOK. Altcoin testinde 10/15 kârlı ama düşüşler %55–100.")
+    else:
+        satirlar.append(VADE_NOTU[(tur(p), a["vade"])])
     satirlar.append(f"Mum: {a['zaman']}" + (f" • Veri: {a['kaynak']}" if a.get("kaynak") else ""))
     return "\n".join(satirlar)
 
@@ -624,6 +645,166 @@ def tarama_mesaji() -> str:
     sat += ["", "⚠️ Kural yalnızca BTC/ETH/SOL ve büyük endekslerde test edildi; diğer coinlerde test YOK.",
             "Endekslerde kural al-tuttan az kazandırdı. Geçmiş güç gelecek garantisi değildir."]
     return "\n".join(sat)
+
+
+# ================================================================ geniş tarama (tüm coinler, hisseler, forex)
+
+def _tek_tarama(sembol: str, kripto: bool) -> dict | None:
+    """Bir sembol için günlük orta + uzun vade durumu. Veri yetersizse None."""
+    try:
+        if kripto:
+            m = kapanmis(kaynaklar.binance_mumlar(sembol, "1d"), "1d")
+        else:
+            m = kapanmis(yahoo(sembol, "1d", "2y"), "1d")
+        if len(m) < 210:
+            return None
+        sonuc = {"fiyat": m[-1]["c"], "zaman": m[-1]["t"].strftime("%Y-%m-%d")}
+        for v in ("orta", "uzun"):
+            if sembol.endswith("=X"):
+                poz, d = strateji.forex_pozisyonlar(m, **FOREX_AYAR)
+                durum = {1: "LONG", -1: "SHORT", 0: "NAKİT"}[poz[-1]]
+            else:
+                a = strateji.KRIPTO_VADELER[v]
+                poz, d = strateji.kripto_pozisyonlar(m, stop=a["stop"], sma_n=a["sma_n"])
+                durum = {1: "LONG", 0: "NAKİT"}[poz[-1]]
+            sonuc[v] = durum
+            if v == "uzun":
+                sonuc["stop"] = d.get("stop")
+        eski = gecmis._gecmis_fiyat(m, 91)
+        sonuc["degisim"] = m[-1]["c"] / eski - 1 if eski else 0.0
+        return sonuc
+    except Exception:
+        return None
+
+
+def genis_tara(grup: str) -> dict[str, dict]:
+    """grup: kripto | bist | abd | almanya | forex. {gösterilen ad: sonuç}."""
+    from concurrent.futures import ThreadPoolExecutor
+    if grup == "kripto":
+        coinler = evren.binance_coinler()
+        BINANCE_SET.update(c for c, _ in coinler)
+        isler = [(c, c, True, izl) for c, izl in coinler]
+    else:
+        liste = evren.GRUPLAR[grup][1]
+        isler = []
+        for x in liste:
+            yh = f"{x}.IS" if grup == "bist" else f"{x}=X" if grup == "forex" else x
+            isler.append((x.replace(".DE", ""), yh, False, False))
+    out = {}
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for (ad, _, _, izl), sonuc in zip(isler, ex.map(lambda i: _tek_tarama(i[1], i[2]), isler)):
+            if sonuc:
+                sonuc["izlemede"] = izl
+                out[ad] = sonuc
+    return out
+
+
+GRUP_AD = {"kripto": "₿ Binance coinleri", **{k: v[0] for k, v in evren.GRUPLAR.items()}}
+GRUP_NOT = {
+    "kripto": "Altcoin testi: 10/15 kârlı ama düşüşler %55–100; küçük coinlerde test YOK. ⚠️ = Binance risk izlemesinde.",
+    "bist": "Test: büyük BIST hisselerinde kural kârlı ama 0/14 al-tutu geçti. Risk göstergesi.",
+    "abd": "Test: büyük ABD hisselerinde kural 12/14 kârlı ama 0/14 al-tutu geçti. Risk göstergesi.",
+    "almanya": "DAX endeksinde kural al-tuttan az kazandırdı; tek hisselerde test yok. Risk göstergesi.",
+    "forex": "Forex kuralında kanıtlanmış avantaj YOK. Bilgi amaçlı.",
+}
+
+
+def genis_tarama_mesaji(grup: str, sonuc: dict[str, dict], ust: str = "") -> str:
+    etiket = {"LONG": "🟢", "SHORT": "🔴", "NAKİT": "⚪"}
+    trend = sorted(((k, v) for k, v in sonuc.items() if v["uzun"] != "NAKİT"), key=lambda x: -x[1]["degisim"])
+    orta = sorted(((k, v) for k, v in sonuc.items() if v["uzun"] == "NAKİT" and v["orta"] != "NAKİT"),
+                  key=lambda x: -x[1]["degisim"])
+    sat = [ust or f"🔎 {GRUP_AD[grup]} — {len(sonuc)} sembol", ""]
+    sat.append(f"Uzun vade sinyalde ({len(trend)}):")
+    for k, v in trend:
+        ek = f" stop {kasa.sayi(v['stop'])}" if v.get("stop") else ""
+        sat.append(f"{etiket[v['uzun']]} {k}{' ⚠️' if v.get('izlemede') else ''} 3ay {v['degisim'] * 100:+.0f}%{ek}")
+    if not trend:
+        sat.append("  yok")
+    if orta:
+        sat += ["", f"Sadece orta vade sinyalde ({len(orta)}): " + ", ".join(
+            f"{etiket[v['orta']]}{k}" for k, v in orta[:40])]
+    sat += ["", f"⚪ Nakitte (bekle): {len(sonuc) - len(trend) - len(orta)} sembol", GRUP_NOT[grup]]
+    return "\n".join(sat)
+
+
+def gunluk_genis_ozet(tg: Telegram) -> None:
+    """Günde bir: tüm grupları tara, dünkü sonuca göre yeni AL / SAT sinyallerini tek mesajda gönder."""
+    durum = durum_oku()
+    onceki = durum.get("_genis", {})
+    yeni_kayit = {}
+    sat = [f"🌐 Geniş tarama günlük özeti — {datetime.now():%d.%m.%Y}"]
+    toplam_degisim = 0
+    for grup in ("kripto", "bist", "abd", "almanya", "forex"):
+        try:
+            sonuc = genis_tara(grup)
+        except Exception as e:
+            sat.append(f"\n{GRUP_AD[grup]}: alınamadı ({type(e).__name__})")
+            continue
+        eski = onceki.get(grup, {})
+        yeni_kayit[grup] = {k: {"orta": v["orta"], "uzun": v["uzun"]} for k, v in sonuc.items()}
+        al, sat_ = [], []
+        for k, v in sonuc.items():
+            e = eski.get(k)
+            if not e:
+                continue
+            for vade in ("uzun", "orta"):
+                if e[vade] != v[vade]:
+                    hedef = al if v[vade] == "LONG" else sat_  # NAKİT (çık) ve SHORT → SAT
+                    hedef.append(f"{k}{'(o)' if vade == 'orta' else ''}{' ⚠️' if v.get('izlemede') else ''}")
+        trendde = sum(1 for v in sonuc.values() if v["uzun"] != "NAKİT")
+        sat.append(f"\n{GRUP_AD[grup]}: {trendde}/{len(sonuc)} uzun vade sinyalde")
+        if al:
+            sat.append("  🟢 AL: " + ", ".join(al))
+        if sat_:
+            sat.append("  🔴 SAT/ÇIK: " + ", ".join(sat_))
+        toplam_degisim += len(al) + len(sat_)
+    if not onceki:
+        sat.append("\n(İlk tarama: yarından itibaren değişen sinyaller burada listelenecek.)")
+    elif not toplam_degisim:
+        sat.append("\nBugün yeni sinyal yok.")
+    sat += ["(o) = orta vade • diğerleri uzun vade • ⚠️ Binance risk izlemesi",
+            "Hisselerde kural risk göstergesi, forex bilgi amaçlı. Liste: 🔎 Tara"]
+    durum = durum_oku()
+    durum["_genis"] = yeni_kayit
+    durum["_genis_zaman"] = datetime.now().isoformat(timespec="minutes")
+    durum_yaz(durum)
+    tg.gonder("\n".join(sat))
+
+
+def izle_komutu(arg: str, ekle: bool) -> str:
+    durum = durum_oku()
+    liste = durum.setdefault("_izle", [])
+    if not arg:
+        return ("👁 Ana listeye eklenenler: " + (", ".join(liste) if liste else "yok") +
+                "\nEklemek: /izle THYAO  •  Çıkarmak: /izlemeden THYAO")
+    sembol = arg.split()[0].upper().replace("/", "")
+    if not ekle:
+        if sembol in liste:
+            liste.remove(sembol)
+            durum_yaz(durum)
+            return f"🗑 {sembol} ana listeden çıkarıldı."
+        return f"{sembol} listede yok."
+    if sembol in liste:
+        return f"{sembol} zaten listede."
+    a = hepsini_analiz_et([sembol])[0]
+    if "hata" in a:
+        return f"❗ {sembol} için veri alınamadı ({a['hata'][:60]}). Yazımı kontrol et (BIST: THYAO, ABD: AAPL, coin: PEPE)."
+    liste.append(sembol)
+    durum_yaz(durum)
+    return f"✅ {sembol} ana listeye eklendi; 15 dakikada bir izlenecek, sinyal değişince mesaj gelir.\n\n" + detay_mesaji(a).split("\n\n")[-1]
+
+
+def binance_listesini_yukle() -> None:
+    """Coin adlarının (PEPE, SUI ...) tanınması için Binance listesini yükler."""
+    try:
+        BINANCE_SET.update(c for c, _ in evren.binance_coinler(min_hacim=0))
+    except Exception as e:
+        print(f"  Binance listesi alınamadı: {type(e).__name__}")
+
+
+def aktif_pairs(pairs: list[str]) -> list[str]:
+    return list(dict.fromkeys(pairs + durum_oku().get("_izle", [])))
 
 
 # ================================================================ net sinyal, karne, rapor, otomatik yorum
@@ -962,7 +1143,8 @@ ANA_KLAVYE = {"keyboard": [["🚦 Sinyaller", "📊 Durum", "🔍 Detay"], ["�
 MENU_KOMUTLARI = [
     ("menu", "Ana menü ve düğmeler"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
     ("rapor", "Haftalık rapor"), ("durum", "Tüm piyasalar, 3 vade"), ("detay", "Bir sembolün ayrıntısı"),
-    ("analiz", "Geçmiş analiz"), ("tara", "21 sembolde trend taraması"), ("haber", "Haberler"),
+    ("analiz", "Geçmiş analiz"), ("tara", "Tarama: coinler, BIST, ABD, Almanya, forex"),
+    ("izle", "Sembolü ana listeye ekle"), ("izlenenler", "Eklenen semboller"), ("haber", "Haberler"),
     ("siyaset", "ABD siyasetçi işlemleri"), ("yz", "Yapay zekâya sor"), ("piyasa", "Yapay zekâ piyasa özeti"),
     ("kasa", "Kasam, kâr/zarar"), ("islemler", "İşlem kayıtlarım"), ("alarmlar", "Fiyat alarmları"),
     ("alarm", "Alarm kur"), ("son", "Son sinyaller"), ("kaldirac", "Kaldıraç testi"), ("vade", "Vade bildirimleri"),
@@ -1329,7 +1511,10 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/anahtar — yapay zekâ anahtarını Telegram'dan ekle\n"
           "/yzsec — kullanılacak yapay zekâyı seç\n"
           "/son — son sinyaller\n"
-          "/tara — 21 sembolde trend taraması\n\n"
+          "/tara — tarama: tüm Binance coinleri, BIST, ABD, Almanya, forex\n"
+          "/izle THYAO — sembolü ana listeye ekle (15 dk'da bir izlenir)\n"
+          "/izlemeden THYAO • /izlenenler\n"
+          "Her sabah 09:00: tüm coin ve hisselerde yeni AL/SAT özeti\n\n"
           "💼 Kendi işlemlerin (bot işlem açmaz):\n"
           "/nakit 10000 USD — başlangıç sermayesi\n"
           "/al BTC 0.01 60000 [2x] • /sat BTC 0.01 65000\n"
@@ -1345,8 +1530,8 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/yardim — bu mesaj\n\n"
           "Kripto uzun vade (günlük SMA200 + %15 stop) ana sinyaldir.\n"
           "Borsa/emtia risk göstergesidir, forex bilgi amaçlıdır.\n"
-          "Semboller: BTC ETH SOL, BIST100 BIST30 DAX SP500 NASDAQ DOW\n"
-          "FTSE NIKKEI ALTIN GUMUS PETROL, EURUSD vb. Her sinyalde bot kaldıraç önerisi (x),\n"
+          "Semboller: BTC ETH PEPE (tüm Binance), THYAO GARAN (BIST), AAPL NVDA (ABD),\n"
+          "SAP SIE (DAX), BIST100 DAX SP500 NASDAQ ALTIN, EURUSD USDTRY vb. Her sinyalde bot kaldıraç önerisi (x),\n"
           "%1 risk büyüklüğü ve stop yazar.\n"
           "Bot işlem açmaz; yatırım tavsiyesi değildir.")
 
@@ -1470,8 +1655,31 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder(geri_yukle(tg, arg) if arg else
                   "Yedek dosyasını (forexbot_yedek_....json) bota gönderirken açıklamasına /geriyukle yaz.")
     elif ad == "/tara":
-        tg.gonder(f"🔎 {len(TARA_LISTESI)} sembol taranıyor (~1 dk)...")
-        tg.gonder(tarama_mesaji())
+        grup = arg.split()[0].lower() if arg else ""
+        if grup == "ana":
+            tg.gonder(f"🔎 {len(TARA_LISTESI)} sembol taranıyor (~1 dk)...")
+            tg.gonder(tarama_mesaji())
+        elif grup in GRUP_AD:
+            tg.gonder(f"🔎 {GRUP_AD[grup]} taranıyor (1–3 dk)...")
+            try:
+                tg.gonder(genis_tarama_mesaji(grup, genis_tara(grup)))
+            except Exception as e:
+                tg.gonder(f"❗ Tarama başarısız: {type(e).__name__}")
+        else:
+            tg.gonder("🔎 Neyi tarayalım?", satir_dugmeler([
+                ("⭐ Ana liste (21)", "/tara ana"), ("₿ Binance coinleri", "/tara kripto"),
+                ("🇹🇷 BIST", "/tara bist"), ("🇺🇸 ABD", "/tara abd"), ("🇩🇪 Almanya", "/tara almanya"),
+                ("💱 Forex", "/tara forex"), ("🌐 Hepsi (günlük özet)", "/tara hepsi")], 2))
+            return son_sonuc
+        if grup == "hepsi":
+            tg.gonder("🌐 Tüm gruplar taranıyor (3–5 dk)...")
+            gunluk_genis_ozet(tg)
+    elif ad == "/izle":
+        tg.gonder(izle_komutu(arg, True))
+    elif ad in ("/izlemeden", "/izlecikar"):
+        tg.gonder(izle_komutu(arg, False))
+    elif ad == "/izlenenler":
+        tg.gonder(izle_komutu("", True))
     elif ad == "/guncelle":
         guncelle(tg)
     else:  # /start, /yardim, /help ve bilinmeyenler
@@ -1483,7 +1691,8 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     print(f"Sinyal botu v{SURUM} | {', '.join(pairs)} | Telegram: {'açık' if tg.aktif else 'KAPALI'}")
     tg.bekleyenleri_atla()
     tg.menu_kur()
-    son_sonuc = kontrol(pairs, tg)
+    binance_listesini_yukle()
+    son_sonuc = kontrol(aktif_pairs(pairs), tg)
     tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {yz_adi()}.\n\n"
               + durum_tablosu(son_sonuc) + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
     son_kontrol = son_alarm = time.time()
@@ -1491,9 +1700,9 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     while True:
         try:
             for k in tg.komutlari_al(bekle=50):
-                son_sonuc = komut_isle(k, pairs, tg, son_sonuc)
+                son_sonuc = komut_isle(k, aktif_pairs(pairs), tg, son_sonuc)
             if time.time() - son_kontrol >= KONTROL_SN:
-                son_sonuc = kontrol(pairs, tg)
+                son_sonuc = kontrol(aktif_pairs(pairs), tg)
                 son_kontrol = time.time()
             if time.time() - son_alarm >= ALARM_SN:
                 alarmlari_kontrol(tg)
@@ -1502,6 +1711,7 @@ def calis(pairs: list[str], tg: Telegram) -> None:
             if simdi.hour >= OZET_SAATI and son_ozet_gunu != simdi.date():
                 tg.gonder("☀️ Günlük özet\n" + durum_tablosu(son_sonuc))
                 tg.gonder(haber_mesaji())
+                gunluk_genis_ozet(tg)
                 if yz.aktif() and os.environ.get("YZ_GUNLUK") == "1":
                     tg.gonder(yz_yanit(PIYASA_SORUSU, son_sonuc))
                 if simdi.weekday() == YEDEK_GUNU:
@@ -1533,6 +1743,8 @@ def main():
     a = p.parse_args()
     pairs = [x.strip().upper() for x in f"{a.kripto},{a.endeks},{a.forex}".split(",") if x.strip()]
     tg = Telegram()
+    if a.detay or a.analiz:
+        binance_listesini_yukle()
 
     if a.surum:
         print(f"v{SURUM}")

@@ -28,6 +28,13 @@ Forex kuralı (SMA20/50 + ADX + SMA200 + MACD) tüm vadelerde **bilgi amaçlıd�
 Forex 1x: −%13…+%4. 10x: çoğu paritede −%17…−%84. 30x: −%45…−%100. Oto: avantaj yok.
 İsabet oranı %20–50; **%100'e yakın başarı oranı olan sistem yok.** Oto kaldıraç kâr artırıcı değil, risk frenidir.
 
+### Geniş tarama (tüm coinler ve hisseler)
+- **Binance:** hacmi 1 milyon $ üstündeki tüm USDT coinleri (hisse tokenları, stabil ve emtia tokenları hariç; ⚠️ = Binance risk izlemesi)
+- **BIST** (50 büyük hisse), **ABD** (52), **Almanya** (DAX 40), **forex** (15 çift; `evren.py`)
+- Her sabah 09:00 tek mesaj: hangi sembolde yeni AL / SAT sinyali oluştu. Anında: `/tara` → grup seç.
+- `/izle THYAO` sembolü ana listeye ekler (15 dakikada bir izlenir, sinyal anında gelir).
+- Test (bugünün büyükleri, iyimser): altcoin 10/15 kârlı ama düşüş %55–100; BIST 14/14 ve ABD 12/14 kârlı ama **hiçbiri al-tutu geçmedi**. Hisselerde kural risk göstergesidir.
+
 ### Telegram komutları
 Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber, Tara, Siyaset, Yapay zekâ, Piyasa özeti, Kasa, Alarmlar, Sağlık, Diğer) ve mesaj altındaki **seçmeli düğmeler** (sembol, haber konusu, hazır yapay zekâ soruları, alarm seviyeleri ±%5/±%10, silme) var. Telegram'ın *Menü* düğmesinde de bütün komutlar listelenir.
 
@@ -136,6 +143,7 @@ Android ayarlarında Termux için **pil optimizasyonunu kapatın**, yoksa sistem
 - `kaynaklar.py`: Binance/OKX mumları, fonlama oranı, Google Haberler RSS
 - `gecmis.py`: geçmiş analiz (`/analiz`)
 - `yz.py`: Claude API bağlantısı (ham HTTP, ek paket yok)
+- `evren.py`: geniş tarama listeleri (BIST, ABD, DAX, forex) ve Binance coin listesi
 - `kasa.py`: kendi işlem kayıtların ve kâr/zarar (`islemler.json`, repoya girmez)
 - `gostergeler.py`: SMA, EMA, RSI, MACD, ATR, ADX
 - `kripto_test.py`, `forex_test.py`, `vade_test.py`, `kaldirac_test.py`, `backtest.py`: geçmiş testler (Mac'te; pandas/yfinance gerekir)
