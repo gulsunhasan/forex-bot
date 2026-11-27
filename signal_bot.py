@@ -46,11 +46,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # strateji.py / gostergeler.py her durumda bulunsun
 import gecmis  # noqa: E402
+import kasa  # noqa: E402
 import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "4.0"
+SURUM = "5.0"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -62,6 +63,8 @@ KONTROL_SN = 15 * 60          # 15 dakikada bir veri kontrolü
 OZET_SAATI = 9                # her gün 09:00 özet
 RISK = 0.01                   # işlem başı risk: hesabın %1'i
 RISK_TXT = f"%{RISK * 100:g}"
+ALARM_SN = 2 * 60             # fiyat alarmları 2 dakikada bir kontrol edilir
+YEDEK_GUNU = 6                # her pazar (0=pzt) günlük özetle birlikte otomatik yedek
 HATA_UYARI = 3                # bir parite art arda bu kadar hata verirse Telegram'a uyarı
 FOREX_AYAR = strateji.FOREX_VARYANTLAR["D_adx_trend_macd"]
 VADELER = ("kisa", "orta", "uzun")
@@ -348,6 +351,261 @@ def detay_mesaji(a: dict) -> str:
     return "\n\n".join(sinyal_mesaji(a["vadeler"][v]) for v in VADELER)
 
 
+# ================================================================ sağlık, kasa, alarm, yedek, tarama
+
+SAGLIK: dict = {"baslangic": datetime.now(), "son_kontrol": None, "kontrol_sure": 0.0, "kontrol_sayisi": 0,
+                "son_hatalar": {}, "kaynaklar": {}, "tg_son_ok": None, "tg_hata": 0}
+
+
+def _sure(td) -> str:
+    sn = int(td.total_seconds())
+    g, sn = divmod(sn, 86400)
+    sa, sn = divmod(sn, 3600)
+    return (f"{g}g " if g else "") + f"{sa}s {sn // 60}dk"
+
+
+def saglik_mesaji() -> str:
+    import shutil
+    simdi = datetime.now()
+    sat = [f"🩺 Sağlık durumu — v{SURUM}"]
+    sat.append(f"Çalışma süresi: {_sure(simdi - SAGLIK['baslangic'])}")
+    sk = SAGLIK["son_kontrol"]
+    if sk:
+        gecikme = simdi - sk
+        uyari = " ⚠️ GECİKMİŞ" if gecikme.total_seconds() > 3 * KONTROL_SN else ""
+        sat.append(f"Son kontrol: {_sure(gecikme)} önce ({SAGLIK['kontrol_sure']:.0f} sn sürdü,"
+                   f" toplam {SAGLIK['kontrol_sayisi']}){uyari}")
+    else:
+        sat.append("Son kontrol: henüz yok")
+    hatalar = SAGLIK["son_hatalar"]
+    toplam = len(hatalar) + len(SAGLIK["kaynaklar"])
+    sat.append(f"Veri: {toplam - len(hatalar)}/{toplam} sembol OK" + (" ✅" if not hatalar else " ⚠️"))
+    for p_, h in hatalar.items():
+        sat.append(f"   ❗ {p_}: {h[:60]}")
+    kaynak_say: dict[str, int] = {}
+    for k in SAGLIK["kaynaklar"].values():
+        kaynak_say[k] = kaynak_say.get(k, 0) + 1
+    if kaynak_say:
+        sat.append("Kaynaklar: " + ", ".join(f"{k} {v}" for k, v in sorted(kaynak_say.items())))
+    tg_ok = SAGLIK["tg_son_ok"]
+    sat.append(f"Telegram: son başarılı gönderim {_sure(simdi - tg_ok) + ' önce' if tg_ok else '-'}"
+               f", hata {SAGLIK['tg_hata']}")
+    sat.append(f"Yapay zekâ: {'açık' if yz.aktif() else 'kapalı'}")
+    try:
+        bos = shutil.disk_usage(KLASOR).free / 1e9
+        log = sum(f.stat().st_size for f in KLASOR.glob("*.log")) / 1e6
+        sat.append(f"Disk: {bos:.1f} GB boş • log dosyaları {log:.1f} MB")
+    except OSError:
+        pass
+    try:  # Termux:API kuruluysa pil bilgisi
+        r = subprocess.run(["termux-battery-status"], capture_output=True, text=True, timeout=8)
+        if r.returncode == 0:
+            b = json.loads(r.stdout)
+            sat.append(f"Pil: %{b.get('percentage')} • {b.get('status', '').lower()} • {b.get('temperature', 0):.0f}°C"
+                       + (" ⚠️ şarja takın" if b.get("percentage", 100) < 20 and b.get("plugged") == "UNPLUGGED" else ""))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    try:
+        commit = git("log", "-1", "--format=%h %cd", "--date=format:%d.%m %H:%M").stdout.strip()
+        sat.append(f"Kod: {commit}")
+    except Exception:
+        pass
+    k = kasa.yukle()
+    sat.append(f"Kayıtlar: {len(k['islemler'])} işlem, {len(durum_oku().get('_alarmlar', []))} alarm")
+    return "\n".join(sat)
+
+
+def fiyat_bilgi(pair: str) -> tuple[float, str] | None:
+    """Anlık fiyat ve para birimi (kripto: Binance/OKX USD, diğerleri Yahoo)."""
+    try:
+        if kripto_mu(pair):
+            try:
+                m, _ = kaynaklar.kripto_mumlar(coin_adi(pair), "1h")
+                return m[-1]["c"], "USD"
+            except Exception:
+                pass
+        url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker(pair))}"
+               f"?interval=1d&range=5d")
+        meta = http_json(url)["chart"]["result"][0]["meta"]
+        return float(meta["regularMarketPrice"]), meta.get("currency") or "USD"
+    except Exception:
+        return None
+
+
+def uzun_vade_durumu(son_sonuc: list[dict]):
+    harita = {s["pair"]: s["vadeler"]["uzun"]["durum"] for s in son_sonuc if "hata" not in s}
+    return lambda sembol: harita.get(sembol)
+
+
+def islem_komutu(yon: str, arg: str) -> str:
+    """/al BTC 0.01 [60000] [2x] — fiyat yazılmazsa anlık fiyat kullanılır."""
+    parca = arg.replace(",", ".").split()
+    if len(parca) < 2:
+        return (f"Kullanım: /{yon} BTC 0.01 60000  (fiyat yazmazsan anlık fiyat)\n"
+                f"Kaldıraçlı: /{yon} BTC 0.01 60000 2x\nBot işlem AÇMAZ; bu sadece senin işleminin kaydıdır.")
+    sembol = parca[0].upper().replace("/", "")
+    try:
+        miktar = float(parca[1])
+        kaldirac = 1.0
+        fiyat = None
+        for x in parca[2:]:
+            if x.lower().endswith("x"):
+                kaldirac = float(x[:-1])
+            else:
+                fiyat = float(x)
+    except ValueError:
+        return "❗ Sayıları kontrol et. Örnek: /al BTC 0.01 60000"
+    bilgi = fiyat_bilgi(sembol)
+    para = bilgi[1] if bilgi else "USD"
+    if fiyat is None:
+        if not bilgi:
+            return f"❗ {sembol} için anlık fiyat alınamadı; fiyatı yaz: /{yon} {sembol} {parca[1]} FİYAT"
+        fiyat = bilgi[0]
+    try:
+        k = kasa.islem_ekle(yon, sembol, miktar, fiyat, para, kaldirac)
+    except ValueError:
+        return "❗ Miktar, fiyat ve kaldıraç 0'dan büyük olmalı."
+    kald = f" {kaldirac:g}x" if kaldirac != 1 else ""
+    return (f"✅ Kaydedildi #{k['no']}: {yon.upper()} {sembol} {miktar:g} @ {kasa.sayi(fiyat)} {para}{kald}\n"
+            "Kasa: /kasa • Geri al: /islemsil " + str(k["no"]))
+
+
+def nakit_komutu(arg: str) -> str:
+    parca = arg.replace(",", ".").split()
+    try:
+        tutar = float(parca[0])
+    except (IndexError, ValueError):
+        return "Kullanım: /nakit 10000 USD  (başlangıç sermayesi; para birimi: USD, TRY, EUR)"
+    para = parca[1].upper() if len(parca) > 1 else "USD"
+    kasa.nakit_ayarla(tutar, para)
+    return f"✅ {para} sermayesi {kasa.sayi(tutar)} olarak ayarlandı. /kasa"
+
+
+def alarm_komutu(arg: str) -> str:
+    parca = arg.replace(",", ".").split()
+    if len(parca) < 2:
+        return "Kullanım: /alarm BTC 65000  (fiyat bu seviyeyi geçince haber verir)\nListe: /alarmlar"
+    sembol = parca[0].upper().replace("/", "")
+    try:
+        hedef = float(parca[1])
+    except ValueError:
+        return "❗ Fiyatı kontrol et. Örnek: /alarm BTC 65000"
+    bilgi = fiyat_bilgi(sembol)
+    if not bilgi:
+        return f"❗ {sembol} için fiyat alınamadı."
+    durum = durum_oku()
+    liste = durum.setdefault("_alarmlar", [])
+    no = max((a["no"] for a in liste), default=0) + 1
+    yon = "yukari" if hedef > bilgi[0] else "asagi"
+    liste.append({"no": no, "sembol": sembol, "hedef": hedef, "yon": yon,
+                  "kurulus": datetime.now().strftime("%d.%m %H:%M")})
+    durum_yaz(durum)
+    return (f"⏰ Alarm #{no}: {sembol} {'≥' if yon == 'yukari' else '≤'} {kasa.sayi(hedef)}"
+            f" (şu an {kasa.sayi(bilgi[0])} {bilgi[1]})")
+
+
+def alarm_listesi() -> str:
+    liste = durum_oku().get("_alarmlar", [])
+    if not liste:
+        return "Kurulu alarm yok. Örnek: /alarm BTC 65000"
+    return "⏰ Alarmlar:\n" + "\n".join(
+        f"#{a['no']} {a['sembol']} {'≥' if a['yon'] == 'yukari' else '≤'} {kasa.sayi(a['hedef'])} ({a['kurulus']})"
+        for a in liste) + "\nSil: /alarmsil NO"
+
+
+def alarm_sil(arg: str) -> str:
+    try:
+        no = int(arg.split()[0].lstrip("#"))
+    except (IndexError, ValueError):
+        return "Kullanım: /alarmsil 1"
+    durum = durum_oku()
+    once = len(durum.get("_alarmlar", []))
+    durum["_alarmlar"] = [a for a in durum.get("_alarmlar", []) if a["no"] != no]
+    durum_yaz(durum)
+    return f"🗑 Alarm #{no} silindi." if len(durum["_alarmlar"]) < once else f"#{no} numaralı alarm yok."
+
+
+def alarmlari_kontrol(tg: Telegram) -> None:
+    durum = durum_oku()
+    liste = durum.get("_alarmlar", [])
+    if not liste:
+        return
+    fiyatlar = {s: fiyat_bilgi(s) for s in {a["sembol"] for a in liste}}
+    kalan = []
+    for a in liste:
+        b = fiyatlar.get(a["sembol"])
+        if b and ((a["yon"] == "yukari" and b[0] >= a["hedef"]) or (a["yon"] == "asagi" and b[0] <= a["hedef"])):
+            tg.gonder(f"⏰ ALARM #{a['no']}: {a['sembol']} {kasa.sayi(b[0])} {b[1]} "
+                      f"({'≥' if a['yon'] == 'yukari' else '≤'} {kasa.sayi(a['hedef'])})\nDetay: /detay {a['sembol']}")
+        else:
+            kalan.append(a)
+    if len(kalan) != len(liste):
+        durum = durum_oku()  # arada değişmiş olabilir
+        tetiklenen = {a["no"] for a in liste} - {a["no"] for a in kalan}
+        durum["_alarmlar"] = [a for a in durum.get("_alarmlar", []) if a["no"] not in tetiklenen]
+        durum_yaz(durum)
+
+
+def yedek_al(tg: Telegram, otomatik: bool = False) -> str:
+    veri = {"tur": "forexbot_yedek", "surum": SURUM, "tarih": datetime.now().isoformat(timespec="seconds"),
+            "islemler": kasa.yukle(), "durum": durum_oku()}
+    ad = f"forexbot_yedek_{datetime.now():%Y%m%d_%H%M}.json"
+    icerik = json.dumps(veri, indent=1, ensure_ascii=False).encode()
+    (KLASOR / "yedek_son.json").write_bytes(icerik)  # tablette de son kopya kalsın
+    ok = tg.dosya_gonder(ad, icerik, ("🗄 Haftalık otomatik yedek. " if otomatik else "🗄 Yedek. ")
+                         + "Geri yüklemek için bu dosyayı açıklamaya /geriyukle yazarak bota gönder.")
+    return "✅ Yedek gönderildi." if ok else "❗ Yedek Telegram'a gönderilemedi (tablette yedek_son.json kaydedildi)."
+
+
+def geri_yukle(tg: Telegram, file_id: str) -> str:
+    try:
+        veri = json.loads(tg.dosya_indir(file_id))
+        if veri.get("tur") != "forexbot_yedek" or not isinstance(veri.get("islemler", {}).get("islemler"), list):
+            return "❗ Bu bir bot yedeği değil."
+        for dosya in (kasa.DOSYA, DURUM_DOSYASI):  # mevcut hâli .bak olarak sakla
+            if dosya.exists():
+                dosya.with_suffix(".bak").write_bytes(dosya.read_bytes())
+        kasa.kaydet(veri["islemler"])
+        durum_yaz(veri.get("durum", {}))
+        return (f"✅ Geri yüklendi ({veri.get('tarih', '?')}): {len(veri['islemler']['islemler'])} işlem, "
+                f"{len(veri.get('durum', {}).get('_alarmlar', []))} alarm. Önceki hâli .bak dosyalarında.")
+    except Exception as e:
+        return f"❗ Geri yükleme başarısız: {type(e).__name__}"
+
+
+TARA_LISTESI = ["BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "ADA", "AVAX", "LINK", "LTC",
+                "BIST100", "BIST30", "DAX", "SP500", "NASDAQ", "DOW", "FTSE", "NIKKEI", "ALTIN", "GUMUS", "PETROL"]
+
+
+def tarama_mesaji() -> str:
+    """Geniş listede uzun vade kuralının durumu ve 3 aylık değişim."""
+    satirlar = []
+    for p_ in TARA_LISTESI:
+        try:
+            tum, _ = mumlar_al(p_)
+            a = vade_analiz(p_, "uzun", tum["1d"], "1d")
+            eski = gecmis._gecmis_fiyat(tum["1d"], 91)
+            degisim = tum["1d"][-1]["c"] / eski - 1 if eski else 0.0
+            uzaklik = a["fiyat"] / a["sma200"] - 1 if a.get("sma200") else 0.0
+            satirlar.append((a["durum"] == "LONG", degisim, p_, a, uzaklik))
+        except Exception:
+            satirlar.append((False, -9, p_, None, 0))
+    satirlar.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    sat = ["🔎 Tarama — uzun vade kuralı (günlük SMA200 + %15 stop)", "Trendde olanlar (3 aylık değişime göre):"]
+    for long_, deg, p_, a, uz in satirlar:
+        if a is None:
+            sat.append(f"❗ {p_}: veri yok")
+            continue
+        ek = f" stop {fy(p_, a['stop'])}" if a.get("stop") else ""
+        sat.append(f"{IKON[a['durum']]} {p_:8} 3ay {deg * 100:+.0f}% • SMA200'e {uz * 100:+.0f}%{ek}")
+    ilk_nakit = next((i for i, x in enumerate(sat) if x.startswith("⚪")), None)
+    if ilk_nakit:
+        sat.insert(ilk_nakit, "Trend dışı (nakit):")
+    sat += ["", "⚠️ Kural yalnızca BTC/ETH/SOL ve büyük endekslerde test edildi; diğer coinlerde test YOK.",
+            "Endekslerde kural al-tuttan az kazandırdı. Geçmiş güç gelecek garantisi değildir."]
+    return "\n".join(sat)
+
+
 # ================================================================ geçmiş analiz, haber, yapay zekâ
 
 def analiz_mesaji(pair: str) -> str:
@@ -448,8 +706,38 @@ class Telegram:
         for i in range(0, len(metin), 4000):  # Telegram sınırı 4096 karakter
             try:
                 self._api("sendMessage", {"chat_id": self.chat_id, "text": metin[i:i + 4000]})
+                SAGLIK["tg_son_ok"] = datetime.now()
             except Exception as e:
+                SAGLIK["tg_hata"] += 1
                 print(f"  Telegram gönderme hatası: {type(e).__name__}")  # URL'de token var, yazdırma
+
+    def dosya_gonder(self, ad: str, icerik: bytes, aciklama: str = "") -> bool:
+        """sendDocument (multipart, standart kütüphane ile)."""
+        if not self.aktif:
+            return False
+        sinir = f"----forexbot{int(time.time() * 1000)}"
+        parca = []
+        for k, v in (("chat_id", self.chat_id), ("caption", aciklama)):
+            parca.append(f'--{sinir}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        parca.append(f'--{sinir}\r\nContent-Disposition: form-data; name="document"; filename="{ad}"\r\n'
+                     f"Content-Type: application/json\r\n\r\n".encode() + icerik + b"\r\n")
+        parca.append(f"--{sinir}--\r\n".encode())
+        req = urllib.request.Request(f"https://api.telegram.org/bot{self.token}/sendDocument", data=b"".join(parca),
+                                     headers={"Content-Type": f"multipart/form-data; boundary={sinir}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60, context=SSL_CTX) as r:
+                return json.load(r).get("ok", False)
+        except Exception as e:
+            print(f"  Telegram dosya hatası: {type(e).__name__}")
+            return False
+
+    def dosya_indir(self, file_id: str, maks: int = 1_000_000) -> bytes:
+        bilgi = self._api("getFile", {"file_id": file_id})["result"]
+        if bilgi.get("file_size", 0) > maks:
+            raise ValueError("dosya çok büyük")
+        req = urllib.request.Request(f"https://api.telegram.org/file/bot{self.token}/{bilgi['file_path']}")
+        with urllib.request.urlopen(req, timeout=60, context=SSL_CTX) as r:
+            return r.read(maks + 1)
 
     def bekleyenleri_atla(self) -> None:
         """Açılışta eski komutları yok say (ör. /guncelle sonrası yeniden başlayınca döngüye girmesin)."""
@@ -478,7 +766,12 @@ class Telegram:
             self.offset = u["update_id"] + 1
             msg = u.get("message") or {}
             metin = msg.get("text", "")
-            if str(msg.get("chat", {}).get("id")) == self.chat_id and metin.startswith("/"):
+            if str(msg.get("chat", {}).get("id")) != self.chat_id:
+                continue
+            if msg.get("document") and (msg.get("caption") or "").strip().lower().startswith("/geriyukle"):
+                komutlar.append(["/geriyukle", msg["document"]["file_id"]])
+                continue
+            if metin.startswith("/"):
                 parca = metin.split(maxsplit=1)
                 komutlar.append([parca[0].split("@")[0].lower()] + parca[1:])
         return komutlar
@@ -539,6 +832,7 @@ HATA_SAYACI: dict[str, int] = {}
 
 
 def kontrol(pairs: list[str], tg: Telegram) -> list[dict]:
+    bas = time.time()
     durum = durum_oku()
     sessiz = set(durum.get("_sessiz", []))
     sonuclar = hepsini_analiz_et(pairs)
@@ -569,6 +863,10 @@ def kontrol(pairs: list[str], tg: Telegram) -> list[dict]:
                             f"\t{a.get('neden', '')}\t{vade}\n")
             durum[anahtar] = {"durum": a["durum"], "zaman": a["zaman"]}
     durum_yaz(durum)
+    SAGLIK["son_kontrol"], SAGLIK["kontrol_sure"] = datetime.now(), time.time() - bas
+    SAGLIK["kontrol_sayisi"] += 1
+    SAGLIK["son_hatalar"] = {s["pair"]: s["hata"] for s in sonuclar if "hata" in s}
+    SAGLIK["kaynaklar"] = {s["pair"]: s.get("kaynak", "") for s in sonuclar if "hata" not in s}
     return sonuclar
 
 
@@ -676,6 +974,15 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/yz soru — yapay zekâya sor (web'de arar)\n"
           "/piyasa — yapay zekâ ile günün piyasa özeti\n"
           "/son — son sinyaller\n"
+          "/tara — 21 sembolde trend taraması\n\n"
+          "💼 Kendi işlemlerin (bot işlem açmaz):\n"
+          "/nakit 10000 USD — başlangıç sermayesi\n"
+          "/al BTC 0.01 60000 [2x] • /sat BTC 0.01 65000\n"
+          "/kasa — pozisyonlar, kâr/zarar • /islemler • /islemsil NO\n"
+          "/alarm BTC 65000 • /alarmlar • /alarmsil NO\n"
+          "/yedek — kayıtları dosya olarak gönder (pazar günleri otomatik)\n"
+          "/geriyukle — yedek dosyasını açıklamaya bunu yazarak gönder\n"
+          "/saglik — bot sağlık durumu\n\n"
           "/kaldirac — kaldıraç testi ve botun x hesabı\n"
           "/vade — vadeler ve bildirim ayarı\n"
           "/kapat kisa • /ac kisa — vade bildirimini kapat/aç\n"
@@ -723,6 +1030,37 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder(vade_mesaji())
     elif ad in ("/kapat", "/ac"):
         tg.gonder(bildirim_ayarla(arg.split()[0] if arg else "", ad == "/ac"))
+    elif ad in ("/saglik", "/sağlık"):
+        tg.gonder(saglik_mesaji())
+    elif ad in ("/al", "/sat"):
+        tg.gonder(islem_komutu(ad[1:], arg))
+    elif ad == "/nakit":
+        tg.gonder(nakit_komutu(arg))
+    elif ad == "/kasa":
+        tg.gonder("💼 Fiyatlar alınıyor...")
+        tg.gonder(kasa.rapor(lambda s_: (fiyat_bilgi(s_) or (None,))[0], uzun_vade_durumu(son_sonuc)))
+    elif ad == "/islemler":
+        tg.gonder(kasa.islem_listesi())
+    elif ad == "/islemsil":
+        try:
+            no = int(arg.split()[0].lstrip("#"))
+            tg.gonder(f"🗑 İşlem #{no} silindi." if kasa.islem_sil(no) else f"#{no} numaralı işlem yok.")
+        except (IndexError, ValueError):
+            tg.gonder("Kullanım: /islemsil 3")
+    elif ad == "/alarm":
+        tg.gonder(alarm_komutu(arg))
+    elif ad == "/alarmlar":
+        tg.gonder(alarm_listesi())
+    elif ad == "/alarmsil":
+        tg.gonder(alarm_sil(arg))
+    elif ad == "/yedek":
+        tg.gonder(yedek_al(tg))
+    elif ad == "/geriyukle":
+        tg.gonder(geri_yukle(tg, arg) if arg else
+                  "Yedek dosyasını (forexbot_yedek_....json) bota gönderirken açıklamasına /geriyukle yaz.")
+    elif ad == "/tara":
+        tg.gonder(f"🔎 {len(TARA_LISTESI)} sembol taranıyor (~1 dk)...")
+        tg.gonder(tarama_mesaji())
     elif ad == "/guncelle":
         guncelle(tg)
     else:  # /start, /yardim, /help ve bilinmeyenler
@@ -736,7 +1074,7 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     son_sonuc = kontrol(pairs, tg)
     tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {'açık' if yz.aktif() else 'kapalı'}.\n\n"
               + durum_tablosu(son_sonuc))
-    son_kontrol = time.time()
+    son_kontrol = son_alarm = time.time()
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
     while True:
         try:
@@ -745,12 +1083,17 @@ def calis(pairs: list[str], tg: Telegram) -> None:
             if time.time() - son_kontrol >= KONTROL_SN:
                 son_sonuc = kontrol(pairs, tg)
                 son_kontrol = time.time()
+            if time.time() - son_alarm >= ALARM_SN:
+                alarmlari_kontrol(tg)
+                son_alarm = time.time()
             simdi = datetime.now()
             if simdi.hour >= OZET_SAATI and son_ozet_gunu != simdi.date():
                 tg.gonder("☀️ Günlük özet\n" + durum_tablosu(son_sonuc))
                 tg.gonder(haber_mesaji())
                 if yz.aktif() and os.environ.get("YZ_GUNLUK") == "1":
                     tg.gonder(yz.sor(PIYASA_SORUSU, yz_baglami(son_sonuc)))
+                if simdi.weekday() == YEDEK_GUNU:
+                    tg.gonder(yedek_al(tg, otomatik=True))
                 son_ozet_gunu = simdi.date()
         except KeyboardInterrupt:
             print("\nBot durduruldu.")

@@ -13,7 +13,7 @@ Fiyatları izliyor, sinyal değişince Telegram'dan mesaj gönderiyor. **İşlem
 - Telegram bilgileri tablette `~/.forexbot.env` dosyasında durur (`TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`). **Token'ı asla repoya koyma, kullanıcıdan isteme.** Repo herkese açık.
 
 ## Kurallar
-- `signal_bot.py`, `strateji.py`, `gostergeler.py`, `kaynaklar.py`, `gecmis.py`, `yz.py` **saf Python** kalmalı (yalnızca standart kütüphane; `certifi` isteğe bağlı). Termux'ta pandas/numpy kurmak zor. Yeni bağımlılık ekleme.
+- `signal_bot.py`, `strateji.py`, `gostergeler.py`, `kaynaklar.py`, `gecmis.py`, `yz.py`, `kasa.py` **saf Python** kalmalı (yalnızca standart kütüphane; `certifi` isteğe bağlı). Termux'ta pandas/numpy kurmak zor. Yeni bağımlılık ekleme.
 - Strateji kuralları **sadece `strateji.py`'de** yaşar. Bot ve testler (`kripto_test.py`, `forex_test.py`) aynı fonksiyonları kullanır, böylece test edilen kural ile canlı kural aynı kalır.
 - Test scriptleri (`backtest.py`, `kripto_test.py`, `forex_test.py`, `kaldirac_test.py`, `vade_test.py`) pandas/yfinance kullanır. Bunlar tablette değil, geliştirme ortamında çalışır.
 - Veri kaynağı: kripto Binance → OKX → Yahoo (`kaynaklar.py`); borsa/forex Yahoo chart API, anahtar gerektirmez. Sembol eşlemesi `signal_bot.ENDEKSLER` (BIST100→`XU100.IS`, SP500→`^GSPC` ...). Haberler Google Haberler RSS. ABD Kongre işlem verisinin ücretsiz kaynakları (house/senate-stock-watcher S3) 2026-11'de 403 veriyordu; `/siyaset` haber başlıklarıyla çalışır.
@@ -29,7 +29,7 @@ Fiyatları izliyor, sinyal değişince Telegram'dan mesaj gönderiyor. **İşlem
 - **Kaldıraç (`kaldirac_test.py`, 2026-11):** Kripto 2x getiriyi ETH'de artırdı, SOL 2024–26'da azalttı, düşüşü %86'ya kadar çıkardı; 3x SOL'de, 5x üç coinde de hesabı sıfırladı. Forexte kaldıraç çoğu parite/dönemde kaybı büyüttü. Mesajlar kaldıraçsız %1 risk büyüklüğünü ve 2x/3x stop kaybını gösterir; risk hesapları `strateji.py` sonunda.
 
 ## Telegram
-Komutlar: `/durum`, `/detay BTC`, `/analiz SP500`, `/haber [konu]`, `/siyaset`, `/yz soru`, `/piyasa`, `/son`, `/kaldirac`, `/vade`, `/kapat kisa`, `/ac kisa`, `/guncelle`, `/yardim`. Durum anahtarları `PARITE_vade`; `_sessiz` listesi sessiz vadeleri tutar. Her gün 09:00'da özet gönderilir. Yalnızca `TELEGRAM_CHAT_ID`'den gelen komutlara yanıt verilir. İddaa botuyla aynı token kullanılmamalı, aksi halde `getUpdates` çakışır.
+Komutlar: `/durum`, `/detay BTC`, `/analiz SP500`, `/haber [konu]`, `/siyaset`, `/yz soru`, `/piyasa`, `/son`, `/kaldirac`, `/vade`, `/kapat kisa`, `/ac kisa`, `/guncelle`, `/yardim`. Durum anahtarları `PARITE_vade`; `_sessiz` listesi sessiz vadeleri tutar. `_alarmlar` fiyat alarmlarını tutar. Kullanıcının kendi işlemleri `islemler.json` (gitignore; `/yedek` ile Telegram'a dosya, pazar otomatik; `/geriyukle` belge açıklamasıyla). Yeni komutlar: `/tara`, `/nakit`, `/al`, `/sat`, `/kasa`, `/islemler`, `/islemsil`, `/alarm`, `/alarmlar`, `/alarmsil`, `/yedek`, `/geriyukle`, `/saglik`. Bot yine işlem AÇMAZ; `/al` sadece kayıttır. Her gün 09:00'da özet gönderilir. Yalnızca `TELEGRAM_CHAT_ID`'den gelen komutlara yanıt verilir. İddaa botuyla aynı token kullanılmamalı, aksi halde `getUpdates` çakışır.
 
 ## Hızlı kontrol (geliştirme ortamında)
 ```bash

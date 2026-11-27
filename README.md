@@ -39,6 +39,13 @@ Forex 1x: −%13…+%4. 10x: çoğu paritede −%17…−%84. 30x: −%45…−%
 | `/siyaset` | ABD siyasetçi hisse işlemi haberleri (ücretsiz ham veri kalmadı; bildirimler 30–45 gün gecikmeli) |
 | `/yz soru`, `/piyasa` | Claude yapay zekâ: bot verisi + haberlerle yanıt, gerekirse web'de arar |
 | `/kaldirac` | kaldıraç testi özeti |
+| `/tara` | 21 sembolde (coinler, endeksler, emtia) uzun vade trend taraması |
+| `/nakit 10000 USD` | kendi başlangıç sermayen |
+| `/al BTC 0.01 60000 [2x]`, `/sat ...` | kendi yaptığın işlemi kaydet (fiyat yazmazsan anlık fiyat). Bot işlem **açmaz** |
+| `/kasa`, `/islemler`, `/islemsil NO` | pozisyonlar, açık/gerçekleşen kâr-zarar, botun sinyaliyle uyum |
+| `/alarm BTC 65000`, `/alarmlar`, `/alarmsil NO` | fiyat alarmı (2 dakikada bir kontrol) |
+| `/yedek` | işlemler, alarmlar ve durum dosya olarak Telegram'a gelir (pazar günleri otomatik). Geri yüklemek için dosyayı açıklamaya `/geriyukle` yazıp bota gönder |
+| `/saglik` | çalışma süresi, son kontrol, veri kaynakları, hatalar, Telegram, disk, pil (Termux:API varsa) |
 | `/vade`, `/kapat kisa`, `/ac kisa` | vade bildirimlerini aç/kapat |
 | `/guncelle` | GitHub'dan günceller, yeni kod açılmazsa eski sürüme döner, botu yeniden başlatır |
 
@@ -113,6 +120,7 @@ Android ayarlarında Termux için **pil optimizasyonunu kapatın**, yoksa sistem
 - `kaynaklar.py`: Binance/OKX mumları, fonlama oranı, Google Haberler RSS
 - `gecmis.py`: geçmiş analiz (`/analiz`)
 - `yz.py`: Claude API bağlantısı (ham HTTP, ek paket yok)
+- `kasa.py`: kendi işlem kayıtların ve kâr/zarar (`islemler.json`, repoya girmez)
 - `gostergeler.py`: SMA, EMA, RSI, MACD, ATR, ADX
 - `kripto_test.py`, `forex_test.py`, `vade_test.py`, `kaldirac_test.py`, `backtest.py`: geçmiş testler (Mac'te; pandas/yfinance gerekir)
 - `baslat.sh`, `durdur.sh`: Termux başlat/durdur
