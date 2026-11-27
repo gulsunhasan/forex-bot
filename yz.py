@@ -1,13 +1,15 @@
 """
-Yapay zekâ (Claude) bağlantısı — saf Python, standart kütüphane ile ham HTTP.
-(Proje kuralı: tablette ek paket yok; bu yüzden resmi SDK yerine urllib kullanılır.)
+Yapay zekâ bağlantısı — saf Python, standart kütüphane ile ham HTTP.
+(Proje kuralı: tablette ek paket yok; bu yüzden resmi SDK'lar yerine urllib kullanılır.)
 
-Anahtar tablette ~/.forexbot.env içinde:  export ANTHROPIC_API_KEY="..."
-İsteğe bağlı: YZ_MODEL (varsayılan claude-opus-5-5), YZ_WEB=0 (web aramasını kapatır)
+Sağlayıcı sırası (~/.forexbot.env içinde hangisi varsa):
+  1. ANTHROPIC_API_KEY → Claude (ÜCRETLİ, web araması yapar). YZ_MODEL, YZ_WEB=0
+  2. GEMINI_API_KEY    → Google Gemini ücretsiz katman (ücret yok; web araması yok,
+                         veriler Google tarafından ürün geliştirmede kullanılabilir). GEMINI_MODEL
+  3. hiçbiri           → sor() None döner; bot kendi kural tabanlı yorumunu yazar (ücretsiz).
 
-Claude bot verisini (sinyaller, haber başlıkları) bağlam olarak alır, gerekirse
-web'de arar ve Telegram'a sığacak kısa, Türkçe bir yanıt verir. İşlem açmaz.
-Her soru ücretlidir (model + web araması); /yz yalnızca sizin komutunuzla çalışır.
+Model bot verisini (sinyaller, haber başlıkları) bağlam olarak alır ve Telegram'a
+sığacak kısa, Türkçe bir yanıt verir. İşlem açmaz.
 """
 from __future__ import annotations
 
@@ -41,12 +43,56 @@ Botun geçmiş testlerinden bilinenler (bunlarla çelişen iddialarda bulunma):
 Kurallar:
 - Kişisel yatırım tavsiyesi verme: "şunu al/sat" deme, kullanıcının parasıyla ilgili karar verme. Durumu, riskleri ve senaryoları anlat; kararı kullanıcıya bırak.
 - Belirsizliği açıkça söyle. Geleceği bilen biri gibi konuşma; fiyat hedefi uydurma.
-- Haber ve siyasetçi işlemleri için web araması yapabilirsin. Bulduğun bilginin tarihini ve kaynağını kısaca belirt; bulamadıysan bulamadığını söyle, uydurma. ABD Kongre üyelerinin işlem bildirimleri genellikle 30–45 gün gecikmeli yayımlanır; bunu hatırlat.
+- Haber ve siyasetçi işlemleri için (aracın varsa) web araması yapabilirsin. Bulduğun bilginin tarihini ve kaynağını kısaca belirt; bulamadıysan bulamadığını söyle, uydurma. ABD Kongre üyelerinin işlem bildirimleri genellikle 30–45 gün gecikmeli yayımlanır; bunu hatırlat.
 - Yanıt düz metin olsun (Markdown, tablo, ** kullanma), en fazla yaklaşık 1500 karakter. Kısa paragraflar veya • ile maddeler kullan."""
 
 
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_YEDEK_MODEL = "gemini-3.5-flash-lite"
+
+
+def saglayici() -> str | None:
+    if os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        return "claude"
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        return "gemini"
+    return None
+
+
 def aktif() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+    return saglayici() is not None
+
+
+def saglayici_adi() -> str:
+    return {"claude": "Claude (ücretli)", "gemini": "Gemini (ücretsiz)"}.get(saglayici(), "kural tabanlı (ücretsiz)")
+
+
+def _gemini(icerik: str, timeout: int) -> str:
+    sistem = (SISTEM + "\n\nWeb araması yapamazsın: yalnızca sana verilen bot verisine ve haber başlıklarına "
+              "dayan. Bilmediğin güncel bir bilgiyi uydurma, bilmediğini söyle.")
+    govde = {"systemInstruction": {"parts": [{"text": sistem}]},
+             "contents": [{"role": "user", "parts": [{"text": icerik}]}]}
+    anahtar = os.environ.get("GEMINI_API_KEY", "").strip()
+    modeller = [os.environ.get("GEMINI_MODEL", "gemini-flash-latest"), GEMINI_YEDEK_MODEL]
+    son_hata = None
+    for model in dict.fromkeys(modeller):
+        req = urllib.request.Request(
+            GEMINI_URL.format(model=model), data=json.dumps(govde).encode(), method="POST",
+            headers={"content-type": "application/json", "x-goog-api-key": anahtar})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
+                yanit = json.load(r)
+        except urllib.error.HTTPError as e:
+            son_hata = e
+            if e.code == 404:  # model adı değişmiş olabilir: yedek modeli dene
+                continue
+            raise
+        if yanit.get("promptFeedback", {}).get("blockReason"):
+            return "🤖 Gemini bu soruyu yanıtlamadı. Farklı sorup tekrar deneyin."
+        parcalar = ((yanit.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        metin = "\n".join(x.get("text", "") for x in parcalar).strip().replace("**", "")
+        return ("🤖 " + metin) if metin else "🤖 Gemini boş yanıt verdi."
+    raise son_hata
 
 
 def _istek(govde: dict, timeout: int) -> dict:
@@ -63,12 +109,22 @@ def _istek(govde: dict, timeout: int) -> dict:
 
 
 def sor(soru: str, baglam: str = "", timeout: int = 240) -> str:
-    """Claude'a sorar, düz metin yanıt döndürür. Hata olursa açıklayıcı bir mesaj döndürür (istisna atmaz)."""
+    """Yapay zekâya sorar, düz metin yanıt döndürür. Anahtar yoksa None (bot kendi yorumunu yazar).
+    Hata olursa açıklayıcı bir mesaj döndürür (istisna atmaz)."""
     if not aktif():
-        return ("🤖 Yapay zekâ kapalı. Açmak için tablette ~/.forexbot.env dosyasına\n"
-                "export ANTHROPIC_API_KEY=\"...\" satırını ekleyip botu yeniden başlatın.\n"
-                "Anahtar: console.anthropic.com → API Keys (ücretli).")
+        return None
     icerik = (f"Botun güncel verisi:\n{baglam}\n\n" if baglam else "") + f"Soru: {soru}"
+    if saglayici() == "gemini":
+        try:
+            return _gemini(icerik, timeout)
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 403) :
+                return f"🤖 Gemini: anahtar veya istek geçersiz ({e.code}). ~/.forexbot.env içindeki GEMINI_API_KEY'i kontrol edin."
+            if e.code == 429:
+                return "🤖 Gemini ücretsiz kullanım sınırı doldu (429). Biraz sonra tekrar deneyin."
+            return f"🤖 Gemini hatası ({e.code})."
+        except Exception as e:
+            return f"🤖 Gemini'ye ulaşılamadı: {type(e).__name__}"
     mesajlar = [{"role": "user", "content": icerik}]
     govde = {
         "model": os.environ.get("YZ_MODEL", "claude-opus-5-5"),

@@ -40,6 +40,10 @@ Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber,
 | `/haber`, `/haber bitcoin` | Google Haberler: global, Türkiye, kripto, forex veya serbest konu |
 | `/siyaset` | ABD siyasetçi hisse işlemi haberleri (ücretsiz ham veri kalmadı; bildirimler 30–45 gün gecikmeli) |
 | `/yz soru`, `/piyasa` | Claude yapay zekâ: bot verisi + haberlerle yanıt, gerekirse web'de arar |
+| `/sinyal` | net tablo: her sembol için 🟢 AL/TUT veya ⚪ BEKLE (ana sinyal = uzun vade) |
+| `/karne` | canlı sinyal karnesi (botun gönderdiği sinyallerin sonucu) + geçmiş karne düğmesi |
+| `/rapor` | haftalık rapor: 7 günlük değişim, haftanın sinyalleri, karne, kasa (pazar otomatik) |
+| `/yzkur` | ücretsiz yapay zekâ (Gemini) kurulumu |
 | `/kaldirac` | kaldıraç testi özeti |
 | `/tara` | 21 sembolde (coinler, endeksler, emtia) uzun vade trend taraması |
 | `/nakit 10000 USD` | kendi başlangıç sermayen |
@@ -88,7 +92,13 @@ echo 'export TELEGRAM_CHAT_ID="NUMARA"' >> ~/.forexbot.env
 cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --test-bildirim
 ```
 
-### Yapay zekâ (isteğe bağlı, ücretli)
+### Yapay zekâ (isteğe bağlı)
+Anahtar yoksa bot **kural tabanlı otomatik yorum** yazar (ücretsiz). Daha iyi yorum için:
+- **Ücretsiz:** Google Gemini. aistudio.google.com/apikey → Create API key (kart istemez). Tablette:
+  `echo 'export GEMINI_API_KEY="ANAHTAR"' >> ~/.forexbot.env`. Ücretsiz katmanda web araması yok, gönderilen metin Google'ın ürün geliştirmesinde kullanılabilir.
+- **Ücretli:** Claude (aşağıda), web araması yapar. İkisi de varsa Claude kullanılır.
+
+#### Claude (ücretli)
 console.anthropic.com → API Keys'ten anahtar alın, tablette kaydedin (ANAHTAR yerine):
 ```bash
 echo 'export ANTHROPIC_API_KEY="ANAHTAR"' >> ~/.forexbot.env
