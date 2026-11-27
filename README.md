@@ -93,6 +93,8 @@ cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --test-bildirim
 ```
 
 ### Yapay zekâ (isteğe bağlı)
+**En kolay yol:** Telegram'da `/anahtar` (☰ Diğer → 🔑 YZ anahtarı ekle) → Grok / Gemini / Claude seç → anahtarı yapıştır. Bot anahtarı `~/.forexbot.env` dosyasına yazar, mesajını siler, dener ve seçer. Terminal gerekmez.
+
 Anahtar yoksa bot **kural tabanlı otomatik yorum** yazar (ücretsiz). Daha iyi yorum için:
 - **Ücretsiz:** Google Gemini. aistudio.google.com/apikey → Create API key (kart istemez). Tablette:
   `echo 'export GEMINI_API_KEY="ANAHTAR"' >> ~/.forexbot.env`. Ücretsiz katmanda web araması yok, gönderilen metin Google'ın ürün geliştirmesinde kullanılabilir.

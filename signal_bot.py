@@ -52,7 +52,7 @@ import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "6.1"
+SURUM = "6.2"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -772,26 +772,8 @@ def otomatik_yorum(son_sonuc: list[dict], soru: str = "") -> str:
         pass
     sat += ["", "Kurallara göre: trend dışındaki piyasalarda alım yok; trenddekilerde stop seviyelerini izle.",
             "Yatırım tavsiyesi değildir.",
-            "Daha akıllı yorum için ücretsiz Gemini anahtarı ekleyebilirsin: /yzkur"]
+            "Daha akıllı yorum için yapay zekâ anahtarı ekle: /anahtar"]
     return "\n".join(sat)
-
-
-YZ_KUR = ("🤖 Yapay zekâ seçenekleri (anahtar tablette ~/.forexbot.env, bana yazma):\n\n"
-          "• Grok (ücretli, web + X araması): console.x.ai → API key\n"
-          "   echo 'export XAI_API_KEY=\"ANAHTAR\"' >> ~/.forexbot.env\n"
-          "   İddaa botunda kullandığın xAI anahtarı burada da çalışır.\n"
-          "• Claude (ücretli, web araması): console.anthropic.com\n"
-          "   echo 'export ANTHROPIC_API_KEY=\"ANAHTAR\"' >> ~/.forexbot.env\n\n"
-          "Birden fazla anahtar varsa /yzsec ile seçersin.\n\n"
-          "🆓 Ücretsiz yapay zekâ (Google Gemini) kurulumu:\n"
-          "1) aistudio.google.com/apikey adresine Google hesabınla gir → 'Create API key'.\n"
-          "   Kredi kartı istemez, ücretsiz katman günlük sınırlıdır.\n"
-          "2) Tablette Termux'ta (ANAHTAR yerine kendi anahtarın):\n"
-          "   echo 'export GEMINI_API_KEY=\"ANAHTAR\"' >> ~/.forexbot.env\n"
-          "3) Botu yeniden başlat: cd ~/forex-bot && ./durdur.sh && ./baslat.sh\n\n"
-          "Not: ücretsiz katmanda Google gönderilen metni ürün geliştirmede kullanabilir; "
-          "kişisel bilgi yazma. Web araması yoktur, bot haberleri kendisi toplayıp verir.\n"
-          "Anahtarı bana veya bu sohbete yazma.")
 
 
 def yz_tercih() -> str | None:
@@ -807,16 +789,77 @@ def yz_secim_mesaji(arg: str) -> tuple[str, dict | None]:
     if arg:
         secim = arg.split()[0].lower()
         if secim not in mevcut:
-            return (f"❗ {secim} için anahtar yok. Kurulum: /yzkur", None)
+            return (f"❗ {secim} için anahtar yok. Eklemek için: /anahtar", None)
         durum = durum_oku()
         durum["_yz"] = secim
         durum_yaz(durum)
         return (f"✅ Yapay zekâ: {yz.AD[secim]}", None)
     sat = [f"🤖 Şu an: {yz_adi()}", "", "Anahtarı olanlar:"]
     sat += [f"• {yz.AD[m]}" for m in mevcut] or ["• yok — kural tabanlı yorum kullanılıyor (ücretsiz)"]
-    sat.append("\nAnahtar eklemek için: /yzkur")
+    sat.append("\nAnahtar eklemek için: 🔑 /anahtar")
     return ("\n".join(sat), satir_dugmeler([(yz.AD[m].split(" (")[0], f"/yzsec {m}") for m in mevcut], 3)
             if mevcut else None)
+
+
+ENV_DOSYASI = Path.home() / ".forexbot.env"
+ANAHTAR_DEGISKEN = {"grok": "XAI_API_KEY", "gemini": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY"}
+BEKLEYEN_ANAHTAR: dict = {}  # {"saglayici": ..., "zaman": ...} — sıradaki düz mesaj anahtar kabul edilir
+
+
+def anahtar_kaydet(saglayici: str, anahtar: str) -> None:
+    """~/.forexbot.env içine yazar (eski satırı değiştirir) ve çalışan bota hemen yükler."""
+    degisken = ANAHTAR_DEGISKEN[saglayici]
+    try:
+        satirlar = ENV_DOSYASI.read_text().splitlines()
+    except FileNotFoundError:
+        satirlar = []
+    satirlar = [x for x in satirlar if not x.strip().startswith(f"export {degisken}=")]
+    satirlar.append(f'export {degisken}="{anahtar}"')
+    ENV_DOSYASI.write_text("\n".join(satirlar) + "\n")
+    os.chmod(ENV_DOSYASI, 0o600)
+    os.environ[degisken] = anahtar
+
+
+def anahtar_metni_isle(tg: Telegram, metin: str, message_id: str) -> None:
+    import re
+    sag = BEKLEYEN_ANAHTAR.pop("saglayici", None)
+    if not sag or time.time() - BEKLEYEN_ANAHTAR.pop("zaman", 0) > 600:
+        return  # beklenen bir anahtar yoksa düz mesajları yok say
+    silindi = tg.mesaj_sil(message_id)  # anahtar sohbette kalmasın
+    anahtar = metin.strip().strip('"').strip("'")
+    if not re.fullmatch(r"[A-Za-z0-9_\-\.]{20,300}", anahtar):
+        tg.gonder("❗ Bu bir API anahtarına benzemiyor (boşluk veya özel karakter var). "
+                  "Tekrar denemek için: /anahtar")
+        return
+    anahtar_kaydet(sag, anahtar)
+    durum = durum_oku()
+    durum["_yz"] = sag
+    durum_yaz(durum)
+    tg.gonder(f"🔑 {yz.AD[sag]} anahtarı kaydedildi" + (" ve mesajın silindi." if silindi else
+              ". ⚠️ Mesajını sohbetten kendin sil.") + "\nDeneniyor...")
+    cevap = yz.sor("Çalışıyor musun? Tek kısa cümleyle Türkçe yanıt ver.", tercih=sag, timeout=90)
+    if cevap and not any(x in cevap for x in ("geçersiz", "hata", "ulaşılamadı", "kredi yok")):
+        tg.gonder(f"✅ {yz.AD[sag]} çalışıyor ve seçildi.\n{cevap}\n\nDene: 🤖 Yapay zekâ düğmesi")
+    else:
+        tg.gonder(f"❗ Anahtar kaydedildi ama deneme başarısız:\n{cevap}\nYeniden denemek için: /anahtar")
+
+
+def anahtar_menusu(arg: str) -> tuple[str, dict | None]:
+    sec = arg.split()[0].lower() if arg else ""
+    if sec in ANAHTAR_DEGISKEN:
+        BEKLEYEN_ANAHTAR.update(saglayici=sec, zaman=time.time())
+        nereden = {"grok": "console.x.ai → API Keys", "gemini": "aistudio.google.com/apikey → Create API key (ücretsiz)",
+                   "claude": "console.anthropic.com → API Keys"}[sec]
+        return (f"🔑 {yz.AD[sec]}\nAnahtarı al: {nereden}\n\n"
+                "Şimdi anahtarı kopyalayıp BURAYA yapıştır ve gönder (10 dakika içinde).\n"
+                "Bot anahtarı kaydeder, mesajını sohbetten siler ve dener.", None)
+    mevcut = yz.mevcutlar()
+    sat = ["🔑 Hangi yapay zekânın anahtarını ekleyeceksin?", ""]
+    for k in ("grok", "gemini", "claude"):
+        sat.append(f"{'✅' if k in mevcut else '➕'} {yz.AD[k]}")
+    sat.append("\nAnahtar yalnızca tablette ~/.forexbot.env dosyasına yazılır, GitHub'a gitmez.")
+    return ("\n".join(sat), satir_dugmeler([("Grok", "/anahtar grok"), ("Gemini 🆓", "/anahtar gemini"),
+                                            ("Claude", "/anahtar claude")], 3))
 
 
 def yz_yanit(soru: str, son_sonuc: list[dict]) -> str:
@@ -923,7 +966,7 @@ MENU_KOMUTLARI = [
     ("siyaset", "ABD siyasetçi işlemleri"), ("yz", "Yapay zekâya sor"), ("piyasa", "Yapay zekâ piyasa özeti"),
     ("kasa", "Kasam, kâr/zarar"), ("islemler", "İşlem kayıtlarım"), ("alarmlar", "Fiyat alarmları"),
     ("alarm", "Alarm kur"), ("son", "Son sinyaller"), ("kaldirac", "Kaldıraç testi"), ("vade", "Vade bildirimleri"),
-    ("yzkur", "Yapay zekâ kurulumu"), ("yzsec", "Yapay zekâ seç"), ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
+    ("anahtar", "Yapay zekâ anahtarı ekle"), ("yzsec", "Yapay zekâ seç"), ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
 ]
 
 YZ_HAZIR = {
@@ -953,7 +996,7 @@ DIGER_DUGMELER = satir_dugmeler([
     ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç", "/kaldirac"),
     ("⏱ Vade bildirimleri", "/vade"), ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"),
     ("➕ Alarm kur", "/alarm"), ("💵 Sermaye gir", "/nakit"), ("🏛 Siyaset", "/siyaset"),
-    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ kurulumu", "/yzkur"), ("❓ Yardım", "/yardim")], 3)
+    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı ekle", "/anahtar"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ bildirim
@@ -1063,7 +1106,15 @@ class Telegram:
             if metin.startswith("/"):
                 parca = metin.split(maxsplit=1)
                 komutlar.append([parca[0].split("@")[0].lower()] + parca[1:])
+            elif metin.strip():
+                komutlar.append(["__metin", metin.strip(), str(msg.get("message_id", ""))])
         return komutlar
+
+    def mesaj_sil(self, message_id: str) -> bool:
+        try:
+            return self._api("deleteMessage", {"chat_id": self.chat_id, "message_id": message_id}).get("ok", False)
+        except Exception:
+            return False
 
     def menu_kur(self) -> None:
         """Telegram'ın 'Menü' düğmesine komut listesini yükler."""
@@ -1275,7 +1326,7 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/sinyal — net AL / BEKLE tablosu\n"
           "/karne — sinyal karnesi (canlı + geçmiş)\n"
           "/rapor — haftalık rapor (pazar günleri otomatik)\n"
-          "/yzkur — yapay zekâ kurulumu (Gemini ücretsiz, Grok, Claude)\n"
+          "/anahtar — yapay zekâ anahtarını Telegram'dan ekle\n"
           "/yzsec — kullanılacak yapay zekâyı seç\n"
           "/son — son sinyaller\n"
           "/tara — 21 sembolde trend taraması\n\n"
@@ -1302,6 +1353,8 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
 
 def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dict]) -> list[dict]:
     ad, arg = k[0], (k[1].strip() if len(k) > 1 else "")
+    if ad != "__metin":
+        BEKLEYEN_ANAHTAR.clear()  # başka bir komut gelirse anahtar bekleme iptal
     if ad in ("/durum", "/status"):
         son_sonuc = hepsini_analiz_et(pairs)
         tg.gonder(durum_tablosu(son_sonuc))
@@ -1363,8 +1416,11 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
     elif ad == "/rapor":
         tg.gonder("🗓 Rapor hazırlanıyor (~20 sn)...")
         tg.gonder(haftalik_rapor(pairs, son_sonuc))
-    elif ad == "/yzkur":
-        tg.gonder(YZ_KUR)
+    elif ad == "__metin":
+        anahtar_metni_isle(tg, arg, k[2] if len(k) > 2 else "")
+    elif ad in ("/anahtar", "/yzkur"):
+        metin, dugme = anahtar_menusu(arg)
+        tg.gonder(metin, dugme)
     elif ad == "/yzsec":
         metin, dugme = yz_secim_mesaji(arg)
         tg.gonder(metin, dugme)
