@@ -25,10 +25,13 @@ def al_tut(m, bas, son):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--coins", default="BTC,ETH,SOL")
+    p.add_argument("--semboller", default="", help="Yahoo sembolleri, ör. XU100.IS,^GSPC (verilirse --coins yerine)")
     a = p.parse_args()
-    for coin in [x.strip().upper() for x in a.coins.split(",")]:
-        gunluk = indir(f"{coin}-USD", "10y", "1d")
-        dort = indir(f"{coin}-USD", "730d", "1h", resample="4h")
+    semboller = ([x.strip() for x in a.semboller.split(",") if x.strip()]
+                 or [f"{x.strip().upper()}-USD" for x in a.coins.split(",")])
+    for coin in semboller:
+        gunluk = indir(coin, "10y", "1d")
+        dort = indir(coin, "730d", "1h", resample="4h")
         for vade, ayar in strateji.KRIPTO_VADELER.items():
             m = dort if ayar["interval"] == "4h" else gunluk
             poz, _ = strateji.kripto_pozisyonlar(m, stop=ayar["stop"], sma_n=ayar["sma_n"])

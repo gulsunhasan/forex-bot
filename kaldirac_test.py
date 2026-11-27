@@ -110,19 +110,21 @@ def donemler(m, sinirlar):
     return out
 
 
-def kripto(coins: list[str]):
-    print("\n################ KRİPTO — trend + %15 stop (canlı kural), günlük ################")
+def kripto(coins: list[str], endeks: bool = False):
+    print(f"\n################ {'ENDEKS' if endeks else 'KRİPTO'} — trend + %15 stop (canlı kural), günlük ################")
     kaldiraclar = [1, 2, 3, 5]
 
     def maliyet(k):
         if k == 1:
             return {"komisyon": 0.001, "fonlama_mum": 0.0}
-        return {"komisyon": 0.0005, "fonlama_mum": 0.0003}
+        # endeks: CFD/vadeli finansman ~yıllık %7; kripto: perpetual fonlama ~yıllık %11
+        return {"komisyon": 0.0005, "fonlama_mum": 0.0002 if endeks else 0.0003}
 
     for coin in coins:
-        m = indir(f"{coin}-USD", "10y", "1d")
+        m = indir(coin if endeks else f"{coin}-USD", "10y", "1d")
         poz, _ = strateji.kripto_pozisyonlar(m)
-        oto = strateji.oto_kaldirac_serisi(m, 365, **strateji.OTO_KALDIRAC["kripto"])
+        oto = (strateji.oto_kaldirac_serisi(m, 252, **strateji.OTO_KALDIRAC["endeks"]) if endeks
+               else strateji.oto_kaldirac_serisi(m, 365, **strateji.OTO_KALDIRAC["kripto"]))
         tablo(f"{coin} tüm dönem", m, poz, kaldiraclar, 200, len(m), oto=oto, fn=maliyet)
         for ad, b, s in donemler(m, [("2019–21", "2019-01-01", "2022-01-01"),
                                      ("2022–23", "2022-01-01", "2024-01-01"),
@@ -155,11 +157,14 @@ def main():
     p.add_argument("--coins", default="BTC,ETH,SOL")
     p.add_argument("--pairs", default="EURUSD,GBPUSD,USDJPY,AUDUSD,USDCAD")
     p.add_argument("--spread", type=float, default=1.0, help="forex gidiş-dönüş maliyeti (pip)")
-    p.add_argument("--sadece", choices=["kripto", "forex"])
+    p.add_argument("--endeksler", default="XU100.IS,^GDAXI,^GSPC,^NDX,GC=F")
+    p.add_argument("--sadece", choices=["kripto", "forex", "endeks"])
     a = p.parse_args()
-    if a.sadece != "forex":
+    if a.sadece in (None, "kripto"):
         kripto([x.strip().upper() for x in a.coins.split(",")])
-    if a.sadece != "kripto":
+    if a.sadece in (None, "endeks"):
+        kripto([x.strip() for x in a.endeksler.split(",")], endeks=True)
+    if a.sadece in (None, "forex"):
         forex([x.strip().upper() for x in a.pairs.split(",")], a.spread)
 
 

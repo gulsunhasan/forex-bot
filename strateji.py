@@ -146,6 +146,7 @@ FOREX_VADELER = {"kisa": "1h", "orta": "4h", "uzun": "1d"}  # hepsinde D_adx_tre
 VADE_AD = {"kisa": "Kısa vade", "orta": "Orta vade", "uzun": "Uzun vade"}
 BAR_YIL_KRIPTO = {"1h": 24 * 365, "4h": 6 * 365, "1d": 365}
 BAR_YIL_FOREX = {"1h": 24 * 260, "4h": 6 * 260, "1d": 260}
+BAR_YIL_ENDEKS = {"1h": 7 * 252, "4h": 2 * 252, "1d": 252}  # seans saatleri yaklaşık
 
 
 # ---------------------------------------------------------------- risk / kaldıraç
@@ -187,6 +188,7 @@ def risk_pozisyonu(fiyat: float, stop: float, risk: float = 0.01) -> float:
 OTO_KALDIRAC = {
     "kripto": dict(hedef=0.50, tavan=2.0),   # yıllık %50 oynaklık hedefi, en fazla 2x
     "forex": dict(hedef=0.10, tavan=10.0),   # yıllık %10 oynaklık hedefi, en fazla 10x
+    "endeks": dict(hedef=0.15, tavan=2.0),   # borsa endeksi / altın: yıllık %15, en fazla 2x
 }
 
 

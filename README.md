@@ -12,6 +12,10 @@ Her parite için **kısa / orta / uzun vade** sinyali, ve her sinyalde **botun k
 
 Forex kuralı (SMA20/50 + ADX + SMA200 + MACD) tüm vadelerde **bilgi amaçlıdır**; testlerde kanıtlanmış avantajı yok.
 
+**Borsa / emtia** (BIST100, DAX, S&P500, Nasdaq100, altın; ayrıca BIST30, DOW, FTSE, NIKKEI, GUMUS, PETROL): kriptoyla aynı kurallar. Test (`vade_test.py --semboller ...`): **hepsinde al-tuttan az kazandırdı**, sadece düşüşleri azalttı (ör. S&P500 uzun vade +%90 / al-tut +%192, düşüş %21 / %34). Bu yüzden **risk göstergesi** olarak sunulur.
+
+**Veri:** kripto Binance → OKX → Yahoo; borsa ve forex Yahoo. Kripto sinyallerinde vadeli **fonlama oranı** (Binance/OKX) gösterilir.
+
 ### Bot kaç x diyor?
 `hedef oynaklık ÷ son 30 mumun oynaklığı`. Kripto: hedef yıllık %50, tavan 2x. Forex: hedef %10, tavan 10x. 1x'in altı çıkarsa "kaldıraç yok, sermayenin şu kadarıyla spot" der.
 
@@ -30,6 +34,10 @@ Forex 1x: −%13…+%4. 10x: çoğu paritede −%17…−%84. 30x: −%45…−%
 | `/durum` | tüm pariteler, 3 vade |
 | `/detay BTC` | bir paritenin ayrıntısı: stop, kaldıraç, risk |
 | `/son` | son sinyaller |
+| `/analiz SP500` | geçmiş: dönem/yıl getirileri, düşüş, oynaklık, kural vs al-tut, 1 aylık istatistiksel aralık (yön tahmini değil) |
+| `/haber`, `/haber bitcoin` | Google Haberler: global, Türkiye, kripto, forex veya serbest konu |
+| `/siyaset` | ABD siyasetçi hisse işlemi haberleri (ücretsiz ham veri kalmadı; bildirimler 30–45 gün gecikmeli) |
+| `/yz soru`, `/piyasa` | Claude yapay zekâ: bot verisi + haberlerle yanıt, gerekirse web'de arar |
 | `/kaldirac` | kaldıraç testi özeti |
 | `/vade`, `/kapat kisa`, `/ac kisa` | vade bildirimlerini aç/kapat |
 | `/guncelle` | GitHub'dan günceller, yeni kod açılmazsa eski sürüme döner, botu yeniden başlatır |
@@ -71,6 +79,13 @@ echo 'export TELEGRAM_CHAT_ID="NUMARA"' >> ~/.forexbot.env
 cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --test-bildirim
 ```
 
+### Yapay zekâ (isteğe bağlı, ücretli)
+console.anthropic.com → API Keys'ten anahtar alın, tablette kaydedin (ANAHTAR yerine):
+```bash
+echo 'export ANTHROPIC_API_KEY="ANAHTAR"' >> ~/.forexbot.env
+```
+Her `/yz` ve `/piyasa` sorusu ücretlidir (model + web araması). Günlük özete yapay zekâ yorumu eklemek için `echo 'export YZ_GUNLUK=1' >> ~/.forexbot.env`. Model `YZ_MODEL` ile değiştirilebilir (varsayılan `claude-opus-5-5`).
+
 ### 4. Başlatın
 ```bash
 cd ~/forex-bot && ./baslat.sh
@@ -95,6 +110,9 @@ Android ayarlarında Termux için **pil optimizasyonunu kapatın**, yoksa sistem
 ## Dosyalar
 - `signal_bot.py`: bot (saf Python, ek kütüphane yok)
 - `strateji.py`: kurallar (bot ve testler aynı dosyayı kullanır)
+- `kaynaklar.py`: Binance/OKX mumları, fonlama oranı, Google Haberler RSS
+- `gecmis.py`: geçmiş analiz (`/analiz`)
+- `yz.py`: Claude API bağlantısı (ham HTTP, ek paket yok)
 - `gostergeler.py`: SMA, EMA, RSI, MACD, ATR, ADX
 - `kripto_test.py`, `forex_test.py`, `vade_test.py`, `kaldirac_test.py`, `backtest.py`: geçmiş testler (Mac'te; pandas/yfinance gerekir)
 - `baslat.sh`, `durdur.sh`: Termux başlat/durdur
