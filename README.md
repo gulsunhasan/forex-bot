@@ -20,7 +20,7 @@ pkg update -y && pkg install -y python git procps
 
 ### 2. Botu indirin
 ```bash
-cd ~ && git clone REPO_ADRESI forex-bot && cd forex-bot && chmod +x *.sh
+cd ~ && git clone https://github.com/gulsunhasan/forex-bot.git forex-bot && cd forex-bot && chmod +x *.sh
 ```
 
 ### 3. Telegram botu
