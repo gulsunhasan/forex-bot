@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+signal_state.json
+signals.log
+bot_cikti.log
+sonuc_*.png
+.env
+*.env
