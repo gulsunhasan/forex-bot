@@ -34,7 +34,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-import strateji
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # strateji.py / gostergeler.py her durumda bulunsun
+import strateji  # noqa: E402
 
 SURUM = "2.0"
 KLASOR = Path(__file__).resolve().parent
