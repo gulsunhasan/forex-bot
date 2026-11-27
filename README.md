@@ -29,6 +29,8 @@ Forex 1x: −%13…+%4. 10x: çoğu paritede −%17…−%84. 30x: −%45…−%
 İsabet oranı %20–50; **%100'e yakın başarı oranı olan sistem yok.** Oto kaldıraç kâr artırıcı değil, risk frenidir.
 
 ### Telegram komutları
+Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber, Tara, Siyaset, Yapay zekâ, Piyasa özeti, Kasa, Alarmlar, Sağlık, Diğer) ve mesaj altındaki **seçmeli düğmeler** (sembol, haber konusu, hazır yapay zekâ soruları, alarm seviyeleri ±%5/±%10, silme) var. Telegram'ın *Menü* düğmesinde de bütün komutlar listelenir.
+
 | Komut | Ne yapar |
 |---|---|
 | `/durum` | tüm pariteler, 3 vade |

@@ -51,7 +51,7 @@ import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "5.0"
+SURUM = "5.1"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -684,6 +684,56 @@ PIYASA_SORUSU = ("Botun verisine ve güncel haberlere bakarak bugünkü piyasa d
                  "veri açıklaması vb.) belirt. Botun sinyalleriyle haberler çelişiyorsa söyle.")
 
 
+# ================================================================ menüler ve düğmeler
+
+# Alt tuşlar (kalıcı klavye): metin → komut
+BUTON_KOMUT = {
+    "📊 Durum": "/durum", "🔍 Detay": "/detay", "📈 Analiz": "/analiz", "🔎 Tara": "/tara",
+    "📰 Haber": "/haber", "🏛 Siyaset": "/siyaset", "🤖 Yapay zekâ": "/yz", "🌍 Piyasa özeti": "/piyasa",
+    "💼 Kasa": "/kasa", "⏰ Alarmlar": "/alarmlar", "🩺 Sağlık": "/saglik", "☰ Diğer": "/menu",
+}
+ANA_KLAVYE = {"keyboard": [["📊 Durum", "🔍 Detay", "📈 Analiz"], ["📰 Haber", "🔎 Tara", "🏛 Siyaset"],
+                           ["🤖 Yapay zekâ", "🌍 Piyasa özeti", "💼 Kasa"], ["⏰ Alarmlar", "🩺 Sağlık", "☰ Diğer"]],
+              "resize_keyboard": True, "is_persistent": True}
+
+MENU_KOMUTLARI = [
+    ("menu", "Ana menü ve düğmeler"), ("durum", "Tüm piyasalar, 3 vade"), ("detay", "Bir sembolün ayrıntısı"),
+    ("analiz", "Geçmiş analiz"), ("tara", "21 sembolde trend taraması"), ("haber", "Haberler"),
+    ("siyaset", "ABD siyasetçi işlemleri"), ("yz", "Yapay zekâya sor"), ("piyasa", "Yapay zekâ piyasa özeti"),
+    ("kasa", "Kasam, kâr/zarar"), ("islemler", "İşlem kayıtlarım"), ("alarmlar", "Fiyat alarmları"),
+    ("alarm", "Alarm kur"), ("son", "Son sinyaller"), ("kaldirac", "Kaldıraç testi"), ("vade", "Vade bildirimleri"),
+    ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
+]
+
+YZ_HAZIR = {
+    "1": "Bugün piyasalarda neler oluyor? Kripto, borsalar ve altın için kısa özet ver.",
+    "2": "Son kripto haberlerini yorumla: BTC, ETH, SOL için önemli gelişmeler neler?",
+    "3": "ABD Kongre üyelerinin son açıklanan hisse işlemleri neler? Öne çıkan alımlar ve satımlar.",
+    "4": "BIST100 ve Türkiye ekonomisi için bu hafta önemli haberler ve riskler neler?",
+    "5": "Bu hafta takvimde önemli ekonomik veri ve faiz kararları neler, piyasaları nasıl etkileyebilir?",
+    "6": "Botun şu anki sinyalleri ve haberler birbiriyle uyumlu mu? Çelişen yerleri anlat.",
+}
+YZ_HAZIR_AD = {"1": "🌍 Bugün piyasalar", "2": "₿ Kripto haberleri", "3": "🏛 Kongre işlemleri",
+               "4": "🇹🇷 BIST ve Türkiye", "5": "📅 Haftanın takvimi", "6": "⚖️ Sinyal–haber uyumu"}
+
+
+def satir_dugmeler(secenekler: list[tuple[str, str]], sutun: int = 3) -> dict:
+    """[(etiket, callback komutu)] → mesaj altı seçmeli düğmeler."""
+    satirlar = [secenekler[i:i + sutun] for i in range(0, len(secenekler), sutun)]
+    return {"inline_keyboard": [[{"text": e, "callback_data": k[:64]} for e, k in sat] for sat in satirlar]}
+
+
+def sembol_dugmeleri(komut: str, pairs: list[str]) -> dict:
+    liste = list(dict.fromkeys(pairs + [x for x in ("BIST30", "DOW", "GUMUS", "PETROL") if x not in pairs]))
+    return satir_dugmeler([(x, f"{komut} {x}") for x in liste], 4)
+
+
+DIGER_DUGMELER = satir_dugmeler([
+    ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç", "/kaldirac"),
+    ("⏱ Vade bildirimleri", "/vade"), ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"),
+    ("➕ Alarm kur", "/alarm"), ("💵 Sermaye gir", "/nakit"), ("❓ Yardım", "/yardim")], 3)
+
+
 # ================================================================ bildirim
 
 class Telegram:
@@ -700,12 +750,17 @@ class Telegram:
         url = f"https://api.telegram.org/bot{self.token}/{metod}"
         return http_json(url, urllib.parse.urlencode(params).encode(), timeout=timeout)
 
-    def gonder(self, metin: str) -> None:
+    def gonder(self, metin: str, klavye: dict | None = None) -> None:
+        """klavye: reply_markup (alt tuşlar veya mesaj altı seçmeli düğmeler); son parçaya eklenir."""
         if not self.aktif:
             return
-        for i in range(0, len(metin), 4000):  # Telegram sınırı 4096 karakter
+        parcalar = [metin[i:i + 4000] for i in range(0, len(metin), 4000)] or [""]  # Telegram sınırı 4096
+        for n, parca in enumerate(parcalar):
+            params = {"chat_id": self.chat_id, "text": parca}
+            if klavye and n == len(parcalar) - 1:
+                params["reply_markup"] = json.dumps(klavye, ensure_ascii=False)
             try:
-                self._api("sendMessage", {"chat_id": self.chat_id, "text": metin[i:i + 4000]})
+                self._api("sendMessage", params)
                 SAGLIK["tg_son_ok"] = datetime.now()
             except Exception as e:
                 SAGLIK["tg_hata"] += 1
@@ -764,8 +819,20 @@ class Telegram:
         komutlar = []
         for u in r.get("result", []):
             self.offset = u["update_id"] + 1
+            cq = u.get("callback_query")
+            if cq:  # mesaj altı seçmeli düğmeye basıldı
+                if str((cq.get("message") or {}).get("chat", {}).get("id")) == self.chat_id:
+                    try:
+                        self._api("answerCallbackQuery", {"callback_query_id": cq["id"]})
+                    except Exception:
+                        pass
+                    veri = cq.get("data", "")
+                    if veri.startswith("/"):
+                        parca = veri.split(maxsplit=1)
+                        komutlar.append([parca[0].lower()] + parca[1:])
+                continue
             msg = u.get("message") or {}
-            metin = msg.get("text", "")
+            metin = BUTON_KOMUT.get(msg.get("text", "").strip(), msg.get("text", ""))
             if str(msg.get("chat", {}).get("id")) != self.chat_id:
                 continue
             if msg.get("document") and (msg.get("caption") or "").strip().lower().startswith("/geriyukle"):
@@ -775,6 +842,16 @@ class Telegram:
                 parca = metin.split(maxsplit=1)
                 komutlar.append([parca[0].split("@")[0].lower()] + parca[1:])
         return komutlar
+
+    def menu_kur(self) -> None:
+        """Telegram'ın 'Menü' düğmesine komut listesini yükler."""
+        if not self.token:
+            return
+        try:
+            self._api("setMyCommands", {"commands": json.dumps(
+                [{"command": k, "description": a} for k, a in MENU_KOMUTLARI], ensure_ascii=False)})
+        except Exception as e:
+            print(f"  Menü kurulamadı: {type(e).__name__}")
 
     def chat_id_bul(self) -> None:
         if not self.token:
@@ -1004,18 +1081,26 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
     elif ad == "/detay":
         pair = arg.split()[0].upper().replace("/", "") if arg else ""
         if not pair:
-            tg.gonder("Kullanım: /detay BTC  (veya ETH, EURUSD ...)")
+            tg.gonder("🔍 Hangi sembolün ayrıntısı?", sembol_dugmeleri("/detay", pairs))
         else:
             tg.gonder(detay_mesaji(hepsini_analiz_et([pair])[0]))
     elif ad == "/analiz":
-        tg.gonder(analiz_mesaji(arg) if arg else "Kullanım: /analiz BTC  (veya SP500, BIST100, EURUSD ...)")
+        if arg:
+            tg.gonder(analiz_mesaji(arg))
+        else:
+            tg.gonder("📈 Hangi sembolün geçmiş analizi?", sembol_dugmeleri("/analiz", pairs))
     elif ad in ("/haber", "/haberler"):
-        tg.gonder(haber_mesaji(arg))
+        tg.gonder(haber_mesaji(arg), satir_dugmeler([
+            ("🌍 Global", "/haber global"), ("🇹🇷 Türkiye", "/haber turkiye"), ("₿ Kripto", "/haber kripto"),
+            ("💱 Forex", "/haber forex"), ("🏛 Siyaset", "/haber siyaset"), ("🥇 Altın", "/haber altın fiyatı")]))
     elif ad == "/siyaset":
         tg.gonder(siyaset_mesaji())
     elif ad in ("/yz", "/ai", "/sor"):
+        if arg in YZ_HAZIR:
+            arg = YZ_HAZIR[arg]
         if not arg:
-            tg.gonder("Kullanım: /yz BIST100 için bu hafta hangi haberler önemli?")
+            tg.gonder("🤖 Bir soru seç ya da kendin yaz: /yz sorunuz",
+                      satir_dugmeler([(YZ_HAZIR_AD[k], f"/yz {k}") for k in YZ_HAZIR], 2))
         else:
             tg.gonder("🤖 Düşünüyorum, gerekirse web'de arıyorum (1–2 dk sürebilir)...")
             tg.gonder(yz.sor(arg, yz_baglami(son_sonuc)))
@@ -1027,9 +1112,17 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
     elif ad in ("/kaldirac", "/risk"):
         tg.gonder(KALDIRAC_BILGI)
     elif ad == "/vade":
-        tg.gonder(vade_mesaji())
+        sessiz = sessiz_vadeler()
+        tg.gonder(vade_mesaji(), satir_dugmeler(
+            [((f"🔔 {strateji.VADE_AD[v]} aç" if v in sessiz else f"🔕 {strateji.VADE_AD[v]} kapat"),
+              (f"/ac {v}" if v in sessiz else f"/kapat {v}")) for v in VADELER], 1))
     elif ad in ("/kapat", "/ac"):
-        tg.gonder(bildirim_ayarla(arg.split()[0] if arg else "", ad == "/ac"))
+        if arg:
+            tg.gonder(bildirim_ayarla(arg.split()[0], ad == "/ac"))
+        else:
+            tg.gonder("Hangi vade?", satir_dugmeler([(strateji.VADE_AD[v], f"{ad} {v}") for v in VADELER]))
+    elif ad == "/menu":
+        tg.gonder("☰ Diğer işlemler:", DIGER_DUGMELER)
     elif ad in ("/saglik", "/sağlık"):
         tg.gonder(saglik_mesaji())
     elif ad in ("/al", "/sat"):
@@ -1040,7 +1133,9 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder("💼 Fiyatlar alınıyor...")
         tg.gonder(kasa.rapor(lambda s_: (fiyat_bilgi(s_) or (None,))[0], uzun_vade_durumu(son_sonuc)))
     elif ad == "/islemler":
-        tg.gonder(kasa.islem_listesi())
+        son = kasa.yukle()["islemler"][-6:]
+        dugme = [(f"🗑 #{i['no']} {i['sembol']}", f"/islemsil {i['no']}") for i in son]
+        tg.gonder(kasa.islem_listesi(), satir_dugmeler(dugme, 3) if dugme else None)
     elif ad == "/islemsil":
         try:
             no = int(arg.split()[0].lstrip("#"))
@@ -1048,11 +1143,26 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         except (IndexError, ValueError):
             tg.gonder("Kullanım: /islemsil 3")
     elif ad == "/alarm":
-        tg.gonder(alarm_komutu(arg))
+        parca = arg.split()
+        if not parca:
+            tg.gonder("⏰ Hangi sembole alarm?", sembol_dugmeleri("/alarm", pairs))
+        elif len(parca) == 1:  # seviye düğmeleri: anlık fiyatın ±%5 / ±%10'u
+            b = fiyat_bilgi(parca[0])
+            if not b:
+                tg.gonder(f"❗ {parca[0].upper()} için fiyat alınamadı.")
+            else:
+                sev = [(f"{y:+d}% → {kasa.sayi(b[0] * (1 + y / 100))}", f"/alarm {parca[0].upper()} {b[0] * (1 + y / 100):.6g}")
+                       for y in (-10, -5, 5, 10)]
+                tg.gonder(f"⏰ {parca[0].upper()} şu an {kasa.sayi(b[0])} {b[1]}. Seviye seç ya da yaz: /alarm {parca[0].upper()} FİYAT",
+                          satir_dugmeler(sev, 2))
+        else:
+            tg.gonder(alarm_komutu(arg))
     elif ad == "/alarmlar":
-        tg.gonder(alarm_listesi())
+        liste = durum_oku().get("_alarmlar", [])
+        dugme = [(f"🗑 #{a['no']} {a['sembol']}", f"/alarmsil {a['no']}") for a in liste] + [("➕ Yeni alarm", "/alarm")]
+        tg.gonder(alarm_listesi(), satir_dugmeler(dugme, 3))
     elif ad == "/alarmsil":
-        tg.gonder(alarm_sil(arg))
+        tg.gonder(alarm_sil(arg) if arg else alarm_listesi())
     elif ad == "/yedek":
         tg.gonder(yedek_al(tg))
     elif ad == "/geriyukle":
@@ -1064,16 +1174,17 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
     elif ad == "/guncelle":
         guncelle(tg)
     else:  # /start, /yardim, /help ve bilinmeyenler
-        tg.gonder(YARDIM)
+        tg.gonder(YARDIM + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
     return son_sonuc
 
 
 def calis(pairs: list[str], tg: Telegram) -> None:
     print(f"Sinyal botu v{SURUM} | {', '.join(pairs)} | Telegram: {'açık' if tg.aktif else 'KAPALI'}")
     tg.bekleyenleri_atla()
+    tg.menu_kur()
     son_sonuc = kontrol(pairs, tg)
     tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {'açık' if yz.aktif() else 'kapalı'}.\n\n"
-              + durum_tablosu(son_sonuc))
+              + durum_tablosu(son_sonuc) + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
     son_kontrol = son_alarm = time.time()
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
     while True:
