@@ -48,7 +48,7 @@ cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --test-bildirim
 ```bash
 cd ~/forex-bot && ./baslat.sh
 ```
-Telegram'a "✅ Sinyal botu başladı" mesajı gelir. Durdurmak için `./durdur.sh`.
+Telegram'a "✅ Sinyal botu başladı" mesajı gelir. Durdurmak için `./durdur.sh`. (Bu iki betik Mac'te de çalışır.)
 
 ### 5. Güncelleme
 ```bash
