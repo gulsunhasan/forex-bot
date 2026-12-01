@@ -187,6 +187,18 @@ def _rss_zaman(metin: str):
         return None
 
 
+_MRSS = "{http://search.yahoo.com/mrss/}"
+
+
+def _rss_resim(item) -> str | None:
+    """Haberin kapak resmi: <enclosure>, <media:content> veya <media:thumbnail>."""
+    for etiket in ("enclosure", _MRSS + "content", _MRSS + "thumbnail"):
+        e = item.find(etiket)
+        if e is not None and (e.get("url") or "").startswith("http"):
+            return e.get("url")
+    return None
+
+
 def rss_haberler(kod: str, adet: int = 10) -> list[dict]:
     """Bir RSS akışından [{"baslik","kaynak","link","zaman","konu"}], yeniden eskiye."""
     ad, url, konu = RSS_AKISLARI[kod]
@@ -197,7 +209,7 @@ def rss_haberler(kod: str, adet: int = 10) -> list[dict]:
         if not baslik:
             continue
         out.append({"baslik": baslik, "kaynak": ad, "link": (item.findtext("link") or "").strip(),
-                    "zaman": _rss_zaman(item.findtext("pubDate") or ""), "konu": konu})
+                    "zaman": _rss_zaman(item.findtext("pubDate") or ""), "konu": konu, "resim": _rss_resim(item)})
     out.sort(key=lambda x: x["zaman"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     return out[:adet]
 

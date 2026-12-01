@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "9.4"
+SURUM = "9.5"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -1807,7 +1807,7 @@ def yz_yanit(soru: str, son_sonuc: list[dict]) -> str:
 
 # ================================================================ geçmiş analiz, haber, yapay zekâ
 
-def analiz_mesaji(pair: str) -> str:
+def analiz_mesaji(pair: str, veri: dict | None = None) -> str:
     pair = pair.upper().replace("/", "")
     try:
         m = kapanmis(yahoo(pair, "1d", "10y"), "1d")
@@ -1817,6 +1817,8 @@ def analiz_mesaji(pair: str) -> str:
         return f"❗ {pair}: yeterli geçmiş veri yok."
     bar_yil = {"kripto": 365, "endeks": 252, "forex": 260}[tur(pair)]
     a = gecmis.gecmis_analiz(m, bar_yil)
+    if veri is not None:
+        veri.update(m=m, a=a)
     f = lambda x: fy(pair, x)
     y = lambda x: f"{x * 100:+.1f}%"
     sat = [f"📈 {pair} — geçmiş analiz ({a['zaman']:%d.%m.%Y} kapanış: {f(a['fiyat'])})", "",
@@ -2314,6 +2316,61 @@ def haber_nabzi(tg) -> None:
     tg.gonder("\n".join(sat))
 
 
+def resimli_haberler(tg, grup: str = "", adet: int = 6) -> int:
+    """Haberleri kapak resmiyle albüm olarak gönderir (Investing, CoinDesk, Cointelegraph, MarketWatch)."""
+    kodlar = HABER_GRUPLARI[grup][1] if grup in HABER_GRUPLARI else ["inv_tr_ekonomi", "inv_tr_kripto", "inv_tr_doviz", "coindesk", "marketwatch"]
+    try:
+        liste = [h for h in kaynaklar.coklu_haber(kodlar, 30, saat=48) if h.get("resim")][:adet]
+    except Exception:
+        return 0
+    ogeler = []
+    for h in liste:
+        z = h["zaman"].astimezone().strftime("%d.%m %H:%M") if h["zaman"] else ""
+        ogeler.append((h["resim"], f"{'⚡ ' if kaynaklar.onemli_mi(h['baslik']) else '📰 '}{h['baslik']}\n"
+                                   f"{h['kaynak']} • {z}\n{h['link']}"))
+    return tg.album_gonder(ogeler)
+
+
+def sembol_eylem_dugmeleri(sym: str, haric: str = "") -> dict:
+    secenek = [("🧠 Uzman analizi", f"/uzman {sym}"), ("⚡ İşlem planı", f"/plan {sym}"),
+               ("📈 Geçmiş analiz", f"/analiz {sym}"), ("🔍 Detay", f"/detay {sym}"),
+               ("⏰ Alarm kur", f"/alarm {sym}"), ("👁 Listeme ekle", f"/izle {sym}")]
+    return satir_dugmeler([x for x in secenek if not x[1].startswith(haric)] if haric else secenek, 2)
+
+
+def detay_grafigi(tg, pair: str) -> None:
+    """Detay için grafik: kripto/borsa → kural grafiği (geçmiş AL/SAT oklarıyla); forex → uzman mum grafiği."""
+    try:
+        if tur(pair) == "forex":
+            a, dort = uzman_verisi(pair)
+            url = uzman.mum_grafigi(dort, a, f"{pair} 4 saatlik — seviyeler ve senaryo")
+            if url:
+                tg.foto_gonder(url, f"{pair} 4 saatlik grafik")
+        else:
+            grafik_gonder(tg, pair)
+    except Exception as e:
+        print(f"  detay grafiği hatası: {type(e).__name__}")
+
+
+def kod_paketi() -> tuple[bytes, str] | None:
+    """Git'te izlenen dosyalardan zip (gizli/kişisel dosyalar, .env, durum dosyaları girmez)."""
+    r_ = subprocess.run(["git", "archive", "--format=zip", "--prefix=forex-bot/", "HEAD"], cwd=KLASOR,
+                        capture_output=True, timeout=60)
+    if r_.returncode != 0 or not r_.stdout:
+        return None
+    surum = git("log", "-1", "--format=%h").stdout.strip()
+    return r_.stdout, f"forex-bot_v{SURUM}_{surum}.zip"
+
+
+KOD_ACIKLAMA = ("📦 Botun tüm kodu (gizli anahtarlar ve kişisel kayıtlar YOK).\n\n"
+                "EN KOLAY YOL (Termux'ta tek komut, dosya indirmeye gerek yok):\n"
+                "cd ~ && git clone https://github.com/gulsunhasan/forex-bot.git forex-bot\n\n"
+                "Bu zip'i kullanmak istersen: dosyayı indir, Termux'ta\n"
+                "termux-setup-storage (bir kez, izin ver)\n"
+                "cd ~ && unzip -o ~/storage/downloads/forex-bot_*.zip\n"
+                "Sonra: cd ~/forex-bot && chmod +x *.sh && ./baslat.sh")
+
+
 def haber_mesaji(konu: str = "") -> str:
     konu = (konu or "").strip().lower().replace("ü", "u").replace("ı", "i")
     try:
@@ -2367,7 +2424,7 @@ ANA_KLAVYE = {"keyboard": [["🎯 Canlı fırsat", "🔬 Araştırma", "🧠 Uzm
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("menu", "Ana menü ve düğmeler"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
     ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
     ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
@@ -2407,7 +2464,7 @@ DIGER_DUGMELER = satir_dugmeler([
     ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç hesabı", "/kaldirac"),
     ("⏱ Vade bildirimleri", "/vade"), ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"),
     ("➕ Alarm kur", "/alarm"), ("💵 Sermaye gir", "/nakit"), ("🏛 Siyaset", "/siyaset"),
-    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı ekle", "/anahtar"), ("🔗 Binance", "/binance"), ("❓ Yardım", "/yardim")], 3)
+    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı ekle", "/anahtar"), ("🔗 Binance", "/binance"), ("📦 Kodu indir", "/kod"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ bildirim
@@ -2442,7 +2499,7 @@ class Telegram:
                 SAGLIK["tg_hata"] += 1
                 print(f"  Telegram gönderme hatası: {type(e).__name__}")  # URL'de token var, yazdırma
 
-    def dosya_gonder(self, ad: str, icerik: bytes, aciklama: str = "") -> bool:
+    def dosya_gonder(self, ad: str, icerik: bytes, aciklama: str = "", tur: str = "application/json") -> bool:
         """sendDocument (multipart, standart kütüphane ile)."""
         if not self.aktif:
             return False
@@ -2451,7 +2508,7 @@ class Telegram:
         for k, v in (("chat_id", self.chat_id), ("caption", aciklama)):
             parca.append(f'--{sinir}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
         parca.append(f'--{sinir}\r\nContent-Disposition: form-data; name="document"; filename="{ad}"\r\n'
-                     f"Content-Type: application/json\r\n\r\n".encode() + icerik + b"\r\n")
+                     f"Content-Type: {tur}\r\n\r\n".encode() + icerik + b"\r\n")
         parca.append(f"--{sinir}--\r\n".encode())
         req = urllib.request.Request(f"https://api.telegram.org/bot{self.token}/sendDocument", data=b"".join(parca),
                                      headers={"Content-Type": f"multipart/form-data; boundary={sinir}"})
@@ -2461,6 +2518,21 @@ class Telegram:
         except Exception as e:
             print(f"  Telegram dosya hatası: {type(e).__name__}")
             return False
+
+    def album_gonder(self, ogeler: list[tuple[str, str]]) -> int:
+        """Resim albümü (sendMediaGroup, en fazla 10). Olmazsa tek tek gönderir. Gönderilen sayısı."""
+        ogeler = [(u, c[:1000]) for u, c in ogeler if u][:10]
+        if not self.aktif or not ogeler:
+            return 0
+        if len(ogeler) >= 2:
+            try:
+                medya = [{"type": "photo", "media": u, "caption": c} for u, c in ogeler]
+                if self._api("sendMediaGroup", {"chat_id": self.chat_id, "media": json.dumps(medya, ensure_ascii=False)},
+                             timeout=60).get("ok"):
+                    return len(ogeler)
+            except Exception as e:
+                print(f"  Telegram albüm hatası: {type(e).__name__}")
+        return sum(1 for u, c in ogeler if self.foto_gonder(u, c))  # bozuk resim albümü düşürmesin
 
     def dosya_indir(self, file_id: str, maks: int = 1_000_000) -> bytes:
         bilgi = self._api("getFile", {"file_id": file_id})["result"]
@@ -2805,16 +2877,35 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         if not pair:
             tg.gonder("🔍 Hangi sembolün ayrıntısı?", sembol_dugmeleri("/detay", pairs))
         else:
-            tg.gonder(detay_mesaji(hepsini_analiz_et([pair])[0]))
+            detay_grafigi(tg, pair)
+            tg.gonder(detay_mesaji(hepsini_analiz_et([pair])[0]), sembol_eylem_dugmeleri(pair, "/detay"))
     elif ad == "/analiz":
         if arg:
-            tg.gonder(analiz_mesaji(arg))
+            sym = arg.split()[0].upper()
+            veri: dict = {}
+            metin = analiz_mesaji(sym, veri)
+            if veri.get("a"):
+                aa = veri["a"]
+                url = uzman.analiz_grafigi(veri["m"], f"{sym} — 1 yıllık grafik ve 1 aylık olası aralık",
+                                           aa["bant_68"], aa["bant_95"])
+                if url:
+                    tg.foto_gonder(url, f"{sym}: siyah kapanış • turuncu SMA50 • mavi SMA200 • sağda 1 aylık istatistiksel aralık")
+            tg.gonder(metin, sembol_eylem_dugmeleri(sym, "/analiz"))
         else:
             tg.gonder("📈 Hangi sembolün geçmiş analizi?", sembol_dugmeleri("/analiz", pairs))
     elif ad in ("/haber", "/haberler"):
+        konu_ = (arg or "").strip().lower()
+        if not konu_ or konu_ in HABER_GRUPLARI:
+            resimli_haberler(tg, konu_)
         tg.gonder(haber_mesaji(arg), satir_dugmeler([
             ("🌍 Global", "/haber global"), ("🇹🇷 Türkiye", "/haber turkiye"), ("₿ Kripto", "/haber kripto"),
             ("💱 Forex", "/haber forex"), ("🏛 Siyaset", "/haber siyaset"), ("🥇 Altın", "/haber altın fiyatı")]))
+    elif ad in ("/kod", "/indir"):
+        paket = kod_paketi()
+        if not paket:
+            tg.gonder("❗ Kod paketi oluşturulamadı.\n\n" + KOD_ACIKLAMA)
+        elif not tg.dosya_gonder(paket[1], paket[0], KOD_ACIKLAMA[:1000], "application/zip"):
+            tg.gonder("❗ Dosya gönderilemedi.\n\n" + KOD_ACIKLAMA)
     elif ad == "/siyaset":
         tg.gonder(siyaset_mesaji())
     elif ad in ("/yz", "/ai", "/sor"):

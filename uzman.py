@@ -350,3 +350,45 @@ def mum_grafigi(dort: list[dict], a: dict, baslik: str, mum_sayisi: int = 70) ->
                        "scales": {"x": {"min": bas, "max": gelecek},
                                   "y": {"min": yuv(min(ys) - pay), "max": yuv(max(ys) + pay), "position": "right"}}}}
     return kisa_grafik_url(cfg, 900, 520)
+
+
+def analiz_grafigi(gunluk: list[dict], baslik: str, bant68: tuple, bant95: tuple) -> str | None:
+    """1 yıllık günlük kapanış + SMA50/200 + sağda 1 aylık istatistiksel fiyat bandı (yön tahmini değil)."""
+    m = gunluk[-260:]
+    c_tum = [x["c"] for x in gunluk]
+    s50, s200 = g.sma(c_tum, 50)[-len(m):], g.sma(c_tum, 200)[-len(m):]
+    ref = m[-1]["c"]
+    hassas = 6 if ref < 1 else 5 if ref < 10 else 3 if ref < 1000 else 1
+    yuv = lambda v: round(v, hassas)
+    xs = [int(x["t"].timestamp() * 1000) for x in m]
+    son, gelecek = xs[-1], xs[-1] + 30 * 86400 * 1000
+    setler = [
+        {"type": "line", "label": "Kapanış", "data": [{"x": x, "y": yuv(k["c"])} for x, k in zip(xs, m)],
+         "borderColor": "#2c3e50", "borderWidth": 2, "pointRadius": 0},
+        {"type": "line", "label": "SMA50", "data": [{"x": x, "y": yuv(v)} for x, v in zip(xs, s50) if v],
+         "borderColor": "#f39c12", "borderWidth": 1.5, "pointRadius": 0},
+        {"type": "line", "label": "SMA200", "data": [{"x": x, "y": yuv(v)} for x, v in zip(xs, s200) if v],
+         "borderColor": "#2980b9", "borderWidth": 1.5, "pointRadius": 0},
+    ]
+    etiket = lambda yazi, renk: {"display": True, "enabled": True, "content": yazi, "position": "end",
+                                 "backgroundColor": renk, "color": "white", "font": {"size": 11}}
+    notlar = {
+        "b95": {"type": "box", "xMin": son, "xMax": gelecek, "yMin": bant95[0], "yMax": bant95[1],
+                "backgroundColor": "rgba(52,152,219,0.10)", "borderWidth": 0},
+        "b68": {"type": "box", "xMin": son, "xMax": gelecek, "yMin": bant68[0], "yMax": bant68[1],
+                "backgroundColor": "rgba(52,152,219,0.22)", "borderWidth": 0},
+        "ust": {"type": "line", "xMin": son, "xMax": gelecek, "yMin": bant68[1], "yMax": bant68[1], "borderWidth": 0,
+                "label": etiket(f"%68 üst {yuv(bant68[1])}", "#2980b9")},
+        "alt": {"type": "line", "xMin": son, "xMax": gelecek, "yMin": bant68[0], "yMax": bant68[0], "borderWidth": 0,
+                "label": etiket(f"%68 alt {yuv(bant68[0])}", "#2980b9")},
+        "son": {"type": "line", "xMin": xs[0], "xMax": gelecek, "yMin": ref, "yMax": ref, "borderColor": "#555",
+                "borderWidth": 1, "borderDash": [1, 2], "label": etiket(f"Son {yuv(ref)}", "#555555")},
+    }
+    ys = [k["c"] for k in m] + list(bant95)
+    pay = (max(ys) - min(ys)) * 0.04
+    cfg = {"type": "line", "data": {"datasets": setler},
+           "options": {"plugins": {"legend": {"position": "bottom"}, "title": {"display": True, "text": baslik, "font": {"size": 15}},
+                                   "annotation": {"annotations": notlar}},
+                       "scales": {"x": {"type": "time", "min": xs[0], "max": gelecek},
+                                  "y": {"min": yuv(min(ys) - pay), "max": yuv(max(ys) + pay), "position": "right"}}}}
+    return kisa_grafik_url(cfg, 900, 520)
