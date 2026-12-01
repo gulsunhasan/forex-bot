@@ -246,14 +246,14 @@ def yon_senaryosu(yon: int, fiyat: float, destek: list, direnc: list, atr4: floa
         giris = fiyat if tetik is None else max(tetik, fiyat)
         guclu = [b for b in destek if b[1] >= 2] or destek
         yapi_stop = (guclu[0][0] - 0.25 * atr4) if guclu else giris - 1.5 * atr4
-        stop = min(yapi_stop, giris - atr4)
+        stop = max(min(yapi_stop, giris - atr4), giris - 3 * atr4)  # en az 1, en fazla 3 ATR
         seviyeler = [b[0] for b in direnc]
     else:
         tetik = None if aktif or not destek else destek[0][0]
         giris = fiyat if tetik is None else min(tetik, fiyat)
         guclu = [b for b in direnc if b[1] >= 2] or direnc
         yapi_stop = (guclu[0][0] + 0.25 * atr4) if guclu else giris + 1.5 * atr4
-        stop = max(yapi_stop, giris + atr4)
+        stop = min(max(yapi_stop, giris + atr4), giris + 3 * atr4)
         seviyeler = [b[0] for b in destek]
     risk = abs(giris - stop)
     uygun = [lv for lv in seviyeler if (lv - giris) * yon >= risk]
@@ -308,6 +308,12 @@ def mum_grafigi(dort: list[dict], a: dict, baslik: str, mum_sayisi: int = 60) ->
     if sc:
         setler += [cizgi(sc["stop"], "#d63b3b", "Stop"), cizgi(sc["hedef1"], "#2e9e44", "Hedef 1"),
                    cizgi(sc["hedef2"], "#1b5e20", "Hedef 2", (2, 2))]
+    else:  # yön belli değil: iki tarafın tetik seviyeleri (trafik ışığı: 🟢 long, 🟣 short)
+        iki = a.get("senaryolar", {})
+        if iki.get("long", {}).get("tetik"):
+            setler.append(cizgi(iki["long"]["tetik"], "#2e9e44", "LONG tetik (üstünde kapanış)", (8, 3), 2))
+        if iki.get("short", {}).get("tetik"):
+            setler.append(cizgi(iki["short"]["tetik"], "#8e44ad", "SHORT tetik (altında kapanış)", (8, 3), 2))
     cfg = {"type": "candlestick", "data": {"datasets": setler},
            "options": {"plugins": {"legend": {"position": "bottom"},
                                    "title": {"display": True, "text": baslik}}}}
