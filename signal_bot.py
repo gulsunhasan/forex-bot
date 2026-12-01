@@ -52,9 +52,10 @@ import karne  # noqa: E402
 import kasa  # noqa: E402
 import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
+import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "8.0"
+SURUM = "8.1"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -269,12 +270,13 @@ def yuzde(x: float) -> str:
     return f"%{x * 100:.0f}"
 
 
-IKON = {"LONG": "🟢", "SHORT": "🔴", "NAKİT": "⚪"}
-EYLEM = {"LONG": "AL (LONG)", "SHORT": "SAT (SHORT)", "NAKİT": "ÇIK / NAKİTTE BEKLE"}
+# Renkler (trafik ışığı): 🟢 AL / tut • 🔴 SAT (elindekini sat, çık) • 🟡 BEKLE (alım yok) • 🟣 SHORT (sadece forex)
+IKON = {"LONG": "🟢", "SHORT": "🟣", "NAKİT": "🟡"}
+EYLEM = {"LONG": "AL", "SHORT": "SHORT (düşüşe oyna)", "NAKİT": "BEKLE"}
 # Yeni sinyal (durum değişti) başlıkları — karışıklık olmasın diye tek ve net eylem
-SINYAL_BASLIK = {"LONG": "🟢🟢 AL SİNYALİ", "SHORT": "🔴🔴 SAT (SHORT) SİNYALİ", "NAKİT": "🔴⚪ SAT / ÇIK SİNYALİ"}
+SINYAL_BASLIK = {"LONG": "🟢 AL SİNYALİ ⬆️", "SHORT": "🟣 SHORT SİNYALİ ⬇️", "NAKİT": "🔴 SAT SİNYALİ ⬇️ (elindeyse sat, nakde geç)"}
 # Mevcut durum (değişiklik yok)
-DURUM_AD = {"LONG": "🟢 ALIMDA — tut", "SHORT": "🔴 SHORT'TA — tut", "NAKİT": "⚪ NAKİTTE — bekle"}
+DURUM_AD = {"LONG": "🟢 ALIMDA — tut", "SHORT": "🟣 SHORT'TA — tut", "NAKİT": "🟡 BEKLE — alım yok"}
 
 
 def ne_yapmali(a: dict, yeni: bool) -> str:
@@ -382,7 +384,7 @@ def durum_tablosu(sonuclar: list[dict]) -> str:
         if oto is not None:
             ek += f" {oto:.1f}x"
         sat.append(f"{ikonlar} {a['pair']:7} {fy(a['pair'], a['fiyat'])}{ek}")
-    sat.append("🟢 long 🔴 short ⚪ nakit • x: bot kaldıraç önerisi")
+    sat.append("🟢 al/tut • 🟡 bekle • 🟣 short (forex) • x: bot kaldıraç önerisi")
     sat.append("Kripto uzun vade: ana sinyal • Borsa: risk göstergesi • Forex: bilgi amaçlı\nAyrıntı: /detay BTC • Geçmiş: /analiz SP500")
     return "\n".join(sat)
 
@@ -640,7 +642,7 @@ def tarama_mesaji() -> str:
             continue
         ek = f" stop {fy(p_, a['stop'])}" if a.get("stop") else ""
         sat.append(f"{IKON[a['durum']]} {p_:8} 3ay {deg * 100:+.0f}% • SMA200'e {uz * 100:+.0f}%{ek}")
-    ilk_nakit = next((i for i, x in enumerate(sat) if x.startswith("⚪")), None)
+    ilk_nakit = next((i for i, x in enumerate(sat) if x.startswith("🟡")), None)
     if ilk_nakit:
         sat.insert(ilk_nakit, "Trend dışı (nakit):")
     sat += ["", "⚠️ Kural yalnızca BTC/ETH/SOL ve büyük endekslerde test edildi; diğer coinlerde test YOK.",
@@ -711,7 +713,7 @@ GRUP_NOT = {
 
 
 def genis_tarama_mesaji(grup: str, sonuc: dict[str, dict], ust: str = "") -> str:
-    etiket = {"LONG": "🟢", "SHORT": "🔴", "NAKİT": "⚪"}
+    etiket = IKON
     trend = sorted(((k, v) for k, v in sonuc.items() if v["uzun"] != "NAKİT"), key=lambda x: -x[1]["degisim"])
     orta = sorted(((k, v) for k, v in sonuc.items() if v["uzun"] == "NAKİT" and v["orta"] != "NAKİT"),
                   key=lambda x: -x[1]["degisim"])
@@ -725,7 +727,7 @@ def genis_tarama_mesaji(grup: str, sonuc: dict[str, dict], ust: str = "") -> str
     if orta:
         sat += ["", f"Sadece orta vade sinyalde ({len(orta)}): " + ", ".join(
             f"{etiket[v['orta']]}{k}" for k, v in orta[:40])]
-    sat += ["", f"⚪ Nakitte (bekle): {len(sonuc) - len(trend) - len(orta)} sembol", GRUP_NOT[grup]]
+    sat += ["", f"🟡 Bekle (alım yok): {len(sonuc) - len(trend) - len(orta)} sembol", GRUP_NOT[grup]]
     return "\n".join(sat)
 
 
@@ -985,6 +987,100 @@ def firsat_mesaji() -> tuple[str, dict | None]:
     return "\n".join(sat), dugme
 
 
+# ================================================================ uzman analizi (top-down)
+
+UZMAN_TEST = {  # uzman_test.py, 2026-12: günlük trend eğilimi, maliyet dahil, iki yarı
+    "forex": "Test: forexte bu yöntem 5 çiftin çoğunda zararda (10 yarının 3'ü pozitif). Kanıtlanmış avantaj YOK.",
+    "kripto": "Test: BTC/ETH/SOL'de her iki dönemde kârlı, XRP'de −%95. Coin'e göre çok değişiyor.",
+    "endeks": "Test: hisse/endekslerde trend yöntemleri al-tuttan az kazandırdı; risk göstergesi olarak kullan.",
+}
+
+
+def _para_birimleri(sembol: str) -> set[str]:
+    t = ticker(sembol)
+    if t.endswith("=X"):
+        return {t[:3], t[3:6]}
+    if t.endswith(".IS"):
+        return {"USD", "TRY"}
+    if t.endswith(".DE") or t in ("^GDAXI",):
+        return {"EUR", "USD"}
+    if t in ("^FTSE",):
+        return {"GBP", "USD"}
+    if t in ("^N225",):
+        return {"JPY", "USD"}
+    return {"USD"}
+
+
+def uzman_mesaji(sembol: str) -> tuple[str, dict | None]:
+    sembol = sembol.upper().replace("/", "")
+    try:
+        tum, kaynak = mumlar_al(sembol)
+        if "1h" in tum:
+            saatlik = tum["1h"]
+        elif kripto_mu(sembol):
+            saatlik = kapanmis(kaynaklar.binance_mumlar(coin_adi(sembol), "1h", limit=1000), "1h")
+        else:
+            saatlik = kapanmis(yahoo(sembol, "1h", "60d"), "1h")
+        a = uzman.analiz(tum["1d"], tum["4h"], saatlik)
+    except Exception as e:
+        return (f"❗ {sembol}: analiz için veri alınamadı ({type(e).__name__}).", None)
+    f = lambda x: fy(sembol, x)
+    ok = {1: "🟢 yükseliş", -1: "🔴 düşüş", 0: "⚪ yatay/kararsız"}
+    tg_, t4, t1 = a["gunluk"], a["dort"], a["saatlik"]
+    sat = [f"🧠 {sembol} — uzman analizi (yukarıdan aşağıya)", f"Fiyat: {f(a['fiyat'])} • {uzman.seans()}", "",
+           "1️⃣ Zaman dilimleri:",
+           f"• Günlük (ana trend): {ok[tg_['yon']]} • {tg_['yapi']} • ADX {tg_['adx']:.0f}",
+           f"• 4 saat (yapı): {ok[t4['yon']]} • {t4['yapi']}",
+           f"• 1 saat (zamanlama): {ok[t1['yon']]} • RSI {t1['rsi']:.0f}",
+           f"• Fiyat günlük SMA200'ün {'ÜSTÜNDE' if tg_['sma200'] and a['fiyat'] > tg_['sma200'] else 'ALTINDA'}"
+           f" ({f(tg_['sma200'])})", "",
+           "2️⃣ Kilit seviyeler (4s bölgeler, dokunma sayısı):"]
+    sat.append("• Direnç: " + (", ".join(f"{f(p_)} ({n}x)" for p_, n in a["direnc"]) or "yakında yok"))
+    sat.append("• Destek: " + (", ".join(f"{f(p_)} ({n}x)" for p_, n in a["destek"]) or "yakında yok"))
+    pv, fb = a["pivot"], a["fib"]
+    sat += [f"• Dün: yüksek {f(pv['dun_yuksek'])} / düşük {f(pv['dun_dusuk'])}",
+            f"• Pivot {f(pv['P'])} • R1 {f(pv['R1'])} • S1 {f(pv['S1'])}",
+            f"• Fibonacci ({fb['yon']} salınım {f(fb['lo'])}–{f(fb['hi'])}): 38.2% {f(fb['382'])} • 50% {f(fb['500'])}"
+            f" • 61.8% {f(fb['618'])}",
+            f"• Yuvarlak rakam: {f(a['yuvarlak'])}", "", "3️⃣ Mum ve momentum:"]
+    sat.append(f"• Son 4s mum: {a['mum4'] or 'belirgin formasyon yok'} • Son günlük: {a['mum1g'] or 'belirgin yok'}")
+    if a["uyumsuzluk"]:
+        sat.append(f"• {a['uyumsuzluk']}")
+    olaylar = uzman.takvim(_para_birimleri(sembol))
+    sat += ["", "4️⃣ Haber takvimi (48 saat, " + "/".join(sorted(_para_birimleri(sembol))) + "):"]
+    if olaylar:
+        for e in olaylar[:6]:
+            z = e["zaman"].astimezone().strftime("%d.%m %H:%M")
+            sat.append(f"• {'🔴' if e['impact'] == 'High' else '🟠'} {z} {e['country']} {e['title']}"
+                       + (f" (beklenti {e['forecast']})" if e.get("forecast") else ""))
+        if any(e["impact"] == "High" for e in olaylar):
+            sat.append("  ⚠️ Yüksek etkili veri öncesi/sonrası sert hareket ve stop kayması olabilir.")
+    else:
+        sat.append("• Önemli veri yok (ya da takvim alınamadı)")
+    sat += ["", f"5️⃣ Sonuç: uyum puanı {a['uyum']:+d} (günlük×2 + 4s + 1s) → {ok[a['egilim']]} eğilim"]
+    sc = a["senaryo"]
+    dugme = None
+    if sc:
+        yad = "LONG" if sc["yon"] == 1 else "SHORT"
+        sat += [f"📋 Senaryo ({yad}):",
+                f"• Giriş: {f(sc['giris'])} civarı (tercihen {'destek' if sc['yon'] == 1 else 'direnç'} bölgesine geri çekilmede)",
+                f"• Stop: {f(sc['stop'])} (yapının ötesi, %{sc['risk_yuzde'] * 100:.2f} uzakta)",
+                f"• Hedef 1: {f(sc['hedef1'])} (R:R 1:{sc['rr1']:.1f}) • Hedef 2: {f(sc['hedef2'])} (1:{sc['rr2']:.1f})",
+                "• Yönetim: Hedef 1'de yarısını kapat, stopu girişe çek; kalanı Hedef 2'ye.",
+                f"• Geçersizlik: fiyat {f(sc['stop'])} {'altında' if sc['yon'] == 1 else 'üstünde'} kapanırsa senaryo biter.",
+                "• Risk yönetimi: işlem başı hesabın %1–2'si; pozisyonu stop mesafesine göre seç (⚡ Plan)."]
+        risk_yuzde = sc["risk_yuzde"]
+        kald = durum_oku().get("_plan", {}).get("kaldirac", 10)
+        dugme = satir_dugmeler([
+            (f"⚡ Plan: {yad}, 100$ risk", f"/plan {sembol} {100 / risk_yuzde:.0f} {kald:g} {100 * sc['rr2']:.0f} 100 {yad.lower()}"),
+            ("🔄 Yenile", f"/uzman {sembol}")], 1)
+    else:
+        sat.append("📋 Zaman dilimleri uyumlu değil → profesyonel yaklaşım: işlem yok, beklemek de bir pozisyondur.")
+        dugme = satir_dugmeler([("🔄 Yenile", f"/uzman {sembol}"), ("⚡ Yine de plan", f"/plan {sembol}")], 2)
+    sat += ["", UZMAN_TEST[tur(sembol)], "Bot işlem açmaz; yatırım tavsiyesi değildir."]
+    return "\n".join(sat), dugme
+
+
 # ================================================================ net sinyal, karne, rapor, otomatik yorum
 
 def sinyal_tablosu(son_sonuc: list[dict]) -> str:
@@ -994,7 +1090,7 @@ def sinyal_tablosu(son_sonuc: list[dict]) -> str:
     for k in kayitlar:
         son_degisim[(k["pair"], k["vade"])] = k["zaman"]
     sat = [f"🚦 Sinyaller — {datetime.now():%d.%m %H:%M}", "Ana sinyal = uzun vade • (orta vade)", ""]
-    etiket = {"LONG": "🟢 AL / TUT", "SHORT": "🔴 SHORT", "NAKİT": "⚪ BEKLE"}
+    etiket = {"LONG": "🟢 AL / TUT", "SHORT": "🟣 SHORT", "NAKİT": "🟡 BEKLE"}
     for s_ in son_sonuc:
         if "hata" in s_:
             sat.append(f"❗ {s_['pair']}: veri yok")
@@ -1010,7 +1106,7 @@ def sinyal_tablosu(son_sonuc: list[dict]) -> str:
                 ek += f" • yeniden giriş > {fy(s_['pair'], u['bekle_zirve'])}"
         orta = "" if o["durum"] == u["durum"] else f" ({etiket[o['durum']].split()[0]} orta)"
         sat.append(f"{etiket[u['durum']]:12} {s_['pair']}{orta}{ek}")
-    sat += ["", "AL/TUT: kural alımda • BEKLE: alım yok, elindeyse kural çık der",
+    sat += ["", "🟢 AL/TUT: kural alımda • 🟡 BEKLE: alım yok, elindeyse kural sat der • 🔴 SAT: yeni çıkış sinyali",
             "🔻 Düşüş trendinde kural alım yapmaz; testte short eklemek çoğu coinde zarar ettirdi.",
             "Forex bilgi amaçlı • Borsa risk göstergesi • Ayrıntı: 🔍 Detay"]
     return "\n".join(sat)
@@ -1319,15 +1415,16 @@ BUTON_KOMUT = {
     "🔎 Tara": "/tara", "📰 Haber": "/haber", "🏛 Siyaset": "/siyaset", "🤖 Yapay zekâ": "/yz",
     "🌍 Piyasa özeti": "/piyasa", "📋 Karne": "/karne", "🗓 Rapor": "/rapor", "💼 Kasa": "/kasa",
     "⏰ Alarmlar": "/alarmlar", "🩺 Sağlık": "/saglik", "☰ Diğer": "/menu",
-    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat",
+    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🧠 Uzman analizi": "/uzman",
 }
-ANA_KLAVYE = {"keyboard": [["⚡ İşlem planı", "🔥 Fırsatlar", "🚦 Sinyaller"], ["📊 Durum", "🔍 Detay", "🩺 Sağlık"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
+ANA_KLAVYE = {"keyboard": [["🧠 Uzman analizi", "⚡ İşlem planı", "🔥 Fırsatlar"], ["🚦 Sinyaller", "📊 Durum", "🔍 Detay"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
                            ["🤖 Yapay zekâ", "🌍 Piyasa özeti", "📋 Karne"], ["🗓 Rapor", "💼 Kasa", "⏰ Alarmlar"],
-                           ["☰ Diğer"]],
+                           ["🩺 Sağlık", "☰ Diğer"]],
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("plan", "İşlem planı: TP, SL, kaldıraç"),
+    ("menu", "Ana menü ve düğmeler"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("plan", "İşlem planı: TP, SL, kaldıraç"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
     ("rapor", "Haftalık rapor"), ("durum", "Tüm piyasalar, 3 vade"), ("detay", "Bir sembolün ayrıntısı"),
     ("analiz", "Geçmiş analiz"), ("tara", "Tarama: coinler, BIST, ABD, Almanya, forex"),
@@ -1703,6 +1800,8 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/siyaset — ABD siyasetçi hisse işlemleri haberleri\n"
           "/yz soru — yapay zekâya sor (web'de arar)\n"
           "/piyasa — yapay zekâ ile günün piyasa özeti\n"
+          "/uzman EURUSD — uzman analizi: günlük/4s/1s trend, destek-direnç, pivot,\n"
+          "   Fibonacci, mum formasyonu, haber takvimi, senaryo (giriş/stop/hedef)\n"
           "/plan ETH 5000 20 100 50 — işlem planı: giriş, kâr al, stop, likidasyon,\n"
           "   grafik ve geçmiş isabet (pozisyon $, kaldıraç, hedef kâr $, en fazla zarar $)\n"
           "/firsat — günün en çok yükselen/düşen coinleri\n"
@@ -1800,6 +1899,14 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
             tg.gonder("Hangi vade?", satir_dugmeler([(strateji.VADE_AD[v], f"{ad} {v}") for v in VADELER]))
     elif ad == "/menu":
         tg.gonder("☰ Diğer işlemler:", DIGER_DUGMELER)
+    elif ad in ("/uzman", "/teknik"):
+        if not arg:
+            tg.gonder("🧠 Hangi araç için uzman analizi?",
+                      sembol_dugmeleri("/uzman", ["BTC", "ETH", "SOL", "XRP", "DOGE"] + pairs))
+        else:
+            tg.gonder("🧠 Analiz ediliyor (günlük → 4s → 1s, seviyeler, takvim)...")
+            metin, dugme = uzman_mesaji(arg.split()[0])
+            tg.gonder(metin, dugme)
     elif ad == "/plan":
         if not arg:
             tg.gonder("⚡ Hangi araç için işlem planı? (sonra kaldıraç, hedef ve pozisyonu düğmeyle değiştirebilirsin)",

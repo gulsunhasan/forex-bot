@@ -49,6 +49,7 @@ Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber,
 | `/haber`, `/haber bitcoin` | Google Haberler: global, Türkiye, kripto, forex veya serbest konu |
 | `/siyaset` | ABD siyasetçi hisse işlemi haberleri (ücretsiz ham veri kalmadı; bildirimler 30–45 gün gecikmeli) |
 | `/yz soru`, `/piyasa` | Claude yapay zekâ: bot verisi + haberlerle yanıt, gerekirse web'de arar |
+| `/uzman EURUSD` | **uzman analizi** (profesyonel top-down): günlük/4s/1s trend ve yapı (HH/HL), destek-direnç bölgeleri, dünün yüksek/düşük, pivot, Fibonacci, mum formasyonu, RSI uyumsuzluğu, ekonomik takvim (ForexFactory), seans; uyum puanı ve senaryo (giriş, ATR'li yapı stopu, iki hedef, R:R, geçersizlik). Testte forexte avantaj yok (`uzman_test.py`) |
 | `/plan ETH 5000 20 100 50` | **işlem planı**: pozisyon $, kaldıraç, hedef kâr $, en fazla zarar $ → giriş, kâr al, stop, likidasyon (komisyon dahil), grafik resmi, destek/direnç, son ~40 günde aynı planın kaç kez önce kâra / önce stopa ulaştığı. Düğmelerle yön, kaldıraç, hedef, pozisyon değişir |
 | `/firsat` | Binance'te günün en çok yükselen / en zayıf coinleri; dokununca işlem planı |
 | `/sinyal` | net tablo: her sembol için 🟢 AL/TUT veya ⚪ BEKLE (ana sinyal = uzun vade) |
@@ -148,6 +149,7 @@ Android ayarlarında Termux için **pil optimizasyonunu kapatın**, yoksa sistem
 - `gecmis.py`: geçmiş analiz (`/analiz`)
 - `yz.py`: Claude API bağlantısı (ham HTTP, ek paket yok)
 - `evren.py`: geniş tarama listeleri (BIST, ABD, DAX, forex) ve Binance coin listesi
+- `uzman.py`: uzman analizi (yapı, seviyeler, pivot, Fibonacci, mum, takvim, senaryo)
 - `islem_plani.py`: işlem planı hesapları, geçmiş isabet, grafik (quickchart.io)
 - `kasa.py`: kendi işlem kayıtların ve kâr/zarar (`islemler.json`, repoya girmez)
 - `gostergeler.py`: SMA, EMA, RSI, MACD, ATR, ADX

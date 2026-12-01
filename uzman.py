@@ -1,0 +1,242 @@
+"""
+Uzman analizi — profesyonel trader'ların klasik yukarıdan-aşağıya (top-down) yöntemi, saf Python.
+
+  1. Çoklu zaman dilimi: günlük (ana trend) → 4 saat (yapı) → 1 saat (zamanlama)
+  2. Piyasa yapısı: tepe/dip noktaları (fraktal) → yükselen tepe-dip (HH/HL) / alçalan (LH/LL)
+  3. Kilit seviyeler: 4s destek/direnç bölgeleri (dokunma sayısıyla), dünün yüksek/düşük,
+     klasik pivotlar, Fibonacci geri çekilmeleri, yuvarlak rakam
+  4. Mum formasyonları: yutan, çekiç / kayan yıldız, doji, iç mum
+  5. RSI uyumsuzluğu, ADX trend gücü
+  6. Ekonomik takvim (ForexFactory JSON) ve seans
+  7. Senaryo: yön eğilimi (uyum puanı), giriş bölgesi, yapı arkasında stop, iki hedef, R:R
+
+Bu yöntemlerin hiçbiri kanıtlanmış bir avantaj sağlamaz; eğilim puanının geçmiş testi
+uzman_test.py ile yapılır ve sonucu raporda yazar. Bot işlem açmaz.
+"""
+from __future__ import annotations
+
+import json
+import ssl
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+import gostergeler as g
+
+try:
+    import certifi
+    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+except ImportError:
+    SSL_CTX = ssl.create_default_context()
+
+
+# ================================================================ yapı ve seviyeler
+
+def salinimlar(m: list[dict], n: int = 2) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+    """Fraktal tepe/dipler: n mum önce ve sonra daha yüksek/düşük yok. (index, fiyat)."""
+    tepe, dip = [], []
+    for i in range(n, len(m) - n):
+        h, l = m[i]["h"], m[i]["l"]
+        if all(h >= m[j]["h"] for j in range(i - n, i + n + 1)):
+            tepe.append((i, h))
+        if all(l <= m[j]["l"] for j in range(i - n, i + n + 1)):
+            dip.append((i, l))
+    return tepe, dip
+
+
+def yapi(m: list[dict]) -> tuple[int, str]:
+    """Son iki tepe ve dibe göre: +1 yükseliş (HH+HL), -1 düşüş (LH+LL), 0 yatay/karışık."""
+    tepe, dip = salinimlar(m)
+    if len(tepe) < 2 or len(dip) < 2:
+        return 0, "yetersiz veri"
+    hh, hl = tepe[-1][1] > tepe[-2][1], dip[-1][1] > dip[-2][1]
+    if hh and hl:
+        return 1, "yükselen tepe + yükselen dip (HH/HL)"
+    if not hh and not hl:
+        return -1, "alçalan tepe + alçalan dip (LH/LL)"
+    return 0, "karışık yapı (" + ("HH" if hh else "LH") + "/" + ("HL" if hl else "LL") + ")"
+
+
+def trend(m: list[dict]) -> dict:
+    c = [x["c"] for x in m]
+    s50, s200 = g.sma(c, 50), g.sma(c, 200)
+    ax = g.adx([x["h"] for x in m], [x["l"] for x in m], c)[-1]
+    egim = (s50[-1] - s50[-11]) / s50[-11] if s50[-1] and s50[-11] else 0
+    y, yad = yapi(m)
+    puan = 0
+    puan += 1 if s200[-1] and c[-1] > s200[-1] else -1 if s200[-1] else 0
+    puan += 1 if egim > 0 else -1
+    puan += y
+    return {"puan": puan, "yon": (1 if puan >= 2 else -1 if puan <= -2 else 0), "sma50": s50[-1],
+            "sma200": s200[-1], "egim": egim, "yapi": yad, "adx": ax, "rsi": g.rsi(c)[-1]}
+
+
+def seviye_bolgeleri(m: list[dict], atr: float, fiyat: float, adet: int = 3) -> tuple[list, list]:
+    """4s tepe/diplerini ATR/2 içinde kümele; dokunma sayısına göre en güçlü destek/dirençler."""
+    tepe, dip = salinimlar(m[-180:])
+    noktalar = sorted(p for _, p in tepe + dip)
+    kumeler: list[list[float]] = []
+    for p in noktalar:
+        if kumeler and p - kumeler[-1][-1] <= atr * 0.5:
+            kumeler[-1].append(p)
+        else:
+            kumeler.append([p])
+    bolge = [(sum(k) / len(k), len(k)) for k in kumeler]
+    destek = sorted([b for b in bolge if b[0] < fiyat], key=lambda b: -b[0])[:adet]
+    direnc = sorted([b for b in bolge if b[0] > fiyat], key=lambda b: b[0])[:adet]
+    return destek, direnc
+
+
+def pivotlar(gunluk: list[dict]) -> dict:
+    d = gunluk[-1]  # son KAPANMIŞ gün
+    p = (d["h"] + d["l"] + d["c"]) / 3
+    return {"P": p, "R1": 2 * p - d["l"], "S1": 2 * p - d["h"], "R2": p + (d["h"] - d["l"]),
+            "S2": p - (d["h"] - d["l"]), "dun_yuksek": d["h"], "dun_dusuk": d["l"]}
+
+
+def fibonacci(m: list[dict], yon: int) -> dict:
+    """Son 60 mumun en büyük salınımının geri çekilme seviyeleri."""
+    parca = m[-60:]
+    hi_i = max(range(len(parca)), key=lambda i: parca[i]["h"])
+    lo_i = min(range(len(parca)), key=lambda i: parca[i]["l"])
+    hi, lo = parca[hi_i]["h"], parca[lo_i]["l"]
+    yukari = lo_i < hi_i  # dipten tepeye hareket
+    fark = hi - lo
+    if yukari:
+        return {"yon": "yukarı", "382": hi - 0.382 * fark, "500": hi - 0.5 * fark, "618": hi - 0.618 * fark, "hi": hi, "lo": lo}
+    return {"yon": "aşağı", "382": lo + 0.382 * fark, "500": lo + 0.5 * fark, "618": lo + 0.618 * fark, "hi": hi, "lo": lo}
+
+
+def mum_formasyonu(m: list[dict]) -> str | None:
+    a, b = m[-2], m[-1]
+    govde = abs(b["c"] - b["o"])
+    aralik = b["h"] - b["l"] or 1e-12
+    ust_fitil = b["h"] - max(b["o"], b["c"])
+    alt_fitil = min(b["o"], b["c"]) - b["l"]
+    if b["c"] > b["o"] and a["c"] < a["o"] and b["c"] >= a["o"] and b["o"] <= a["c"]:
+        return "🟢 yükseliş yutan mum"
+    if b["c"] < b["o"] and a["c"] > a["o"] and b["c"] <= a["o"] and b["o"] >= a["c"]:
+        return "🔴 düşüş yutan mum"
+    if alt_fitil > 2 * govde and ust_fitil < govde:
+        return "🟢 çekiç (alt fitil, alıcı tepkisi)"
+    if ust_fitil > 2 * govde and alt_fitil < govde:
+        return "🔴 kayan yıldız (üst fitil, satıcı tepkisi)"
+    if govde < aralik * 0.1:
+        return "⚪ doji (kararsızlık)"
+    if b["h"] < a["h"] and b["l"] > a["l"]:
+        return "⚪ iç mum (sıkışma)"
+    return None
+
+
+def rsi_uyumsuzluk(m: list[dict]) -> str | None:
+    c = [x["c"] for x in m]
+    rs = g.rsi(c)
+    tepe, dip = salinimlar(m[-80:])
+    ofs = len(m) - 80 if len(m) > 80 else 0
+    if len(tepe) >= 2:
+        (i1, p1), (i2, p2) = tepe[-2], tepe[-1]
+        if p2 > p1 and rs[i2 + ofs] and rs[i1 + ofs] and rs[i2 + ofs] < rs[i1 + ofs]:
+            return "🔴 negatif uyumsuzluk (fiyat yeni tepe, RSI düşük) — yükseliş zayıflıyor olabilir"
+    if len(dip) >= 2:
+        (i1, p1), (i2, p2) = dip[-2], dip[-1]
+        if p2 < p1 and rs[i2 + ofs] and rs[i1 + ofs] and rs[i2 + ofs] > rs[i1 + ofs]:
+            return "🟢 pozitif uyumsuzluk (fiyat yeni dip, RSI yüksek) — düşüş zayıflıyor olabilir"
+    return None
+
+
+def yuvarlak_rakam(fiyat: float) -> float:
+    adim = 10 ** (len(str(int(fiyat))) - 2) if fiyat >= 100 else (0.01 if fiyat < 2 else 1.0)
+    if fiyat < 2:
+        adim = 0.01 if fiyat > 0.5 else 0.001
+    return round(fiyat / adim) * adim
+
+
+# ================================================================ takvim ve seans
+
+_TAKVIM: dict = {"zaman": None, "veri": []}
+
+
+def takvim(paralar: set[str], saat: int = 48) -> list[dict]:
+    """Önümüzdeki 'saat' içindeki yüksek/orta etkili olaylar (ForexFactory haftalık JSON, 1 saat önbellek)."""
+    simdi = datetime.now(timezone.utc)
+    if not _TAKVIM["zaman"] or simdi - _TAKVIM["zaman"] > timedelta(hours=1):
+        try:
+            req = urllib.request.Request("https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+                                         headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20, context=SSL_CTX) as r:
+                _TAKVIM.update(zaman=simdi, veri=json.load(r))
+        except Exception:
+            return []
+    out = []
+    for e in _TAKVIM["veri"]:
+        if e.get("impact") not in ("High", "Medium") or (e.get("country") not in paralar and e.get("country") != "All"):
+            continue
+        try:
+            z = datetime.fromisoformat(e["date"])
+        except (KeyError, ValueError):
+            continue
+        if simdi - timedelta(hours=1) <= z <= simdi + timedelta(hours=saat):
+            out.append({**e, "zaman": z})
+    return sorted(out, key=lambda e: e["zaman"])
+
+
+def seans(simdi: datetime | None = None) -> str:
+    saat = (simdi or datetime.now(timezone.utc)).hour
+    acik = []
+    if 0 <= saat < 9:
+        acik.append("Asya (Tokyo)")
+    if 7 <= saat < 16:
+        acik.append("Londra")
+    if 12 <= saat < 21:
+        acik.append("New York")
+    if not acik:
+        return "seanslar arası (düşük likidite)"
+    return " + ".join(acik) + (" — en likit saatler" if len(acik) > 1 else "")
+
+
+# ================================================================ senaryo
+
+def analiz(gunluk: list[dict], dort: list[dict], saatlik: list[dict]) -> dict:
+    tg, t4, t1 = trend(gunluk), trend(dort), trend(saatlik)
+    fiyat = saatlik[-1]["c"]
+    atr4 = g.atr([x["h"] for x in dort], [x["l"] for x in dort], [x["c"] for x in dort])[-1]
+    destek, direnc = seviye_bolgeleri(dort, atr4, fiyat)
+    # uyum puanı: günlük ×2 (ana trend) + 4s + 1s; RSI aşırı bölgedeyse o yönde -1
+    uyum = 2 * tg["yon"] + t4["yon"] + t1["yon"]
+    if t1["rsi"] and t1["rsi"] > 75 and uyum > 0:
+        uyum -= 1
+    if t1["rsi"] and t1["rsi"] < 25 and uyum < 0:
+        uyum += 1
+    egilim = 1 if uyum >= 3 else -1 if uyum <= -3 else 0
+    senaryo = None
+    if egilim:
+        # stop: en yakın GÜÇLÜ (≥2 dokunuş) yapı seviyesinin ötesi, ama en az 1×ATR(4s) uzakta (gürültü payı)
+        if egilim == 1:
+            guclu = [b for b in destek if b[1] >= 2] or destek
+            yapi_stop = (guclu[0][0] - 0.25 * atr4) if guclu else fiyat - 1.5 * atr4
+            stop_seviye = min(yapi_stop, fiyat - atr4)
+            seviyeler = [b[0] for b in direnc]
+        else:
+            guclu = [b for b in direnc if b[1] >= 2] or direnc
+            yapi_stop = (guclu[0][0] + 0.25 * atr4) if guclu else fiyat + 1.5 * atr4
+            stop_seviye = max(yapi_stop, fiyat + atr4)
+            seviyeler = [b[0] for b in destek]
+        risk = abs(fiyat - stop_seviye)
+        # hedef 1: en az 1R ötedeki ilk seviye, yoksa 1.5R; hedef 2: en az 2R ve hedef 1'in ötesi
+        uygun = [lv for lv in seviyeler if (lv - fiyat) * egilim >= risk]
+        hedef1 = uygun[0] if uygun else fiyat + egilim * 1.5 * risk
+        hedef2 = fiyat + egilim * max(2 * risk, abs(hedef1 - fiyat) * 1.5)
+        senaryo = {"yon": egilim, "giris": fiyat, "stop": stop_seviye, "hedef1": hedef1, "hedef2": hedef2,
+                   "risk_yuzde": risk / fiyat, "rr1": abs(hedef1 - fiyat) / risk if risk else 0,
+                   "rr2": abs(hedef2 - fiyat) / risk if risk else 0}
+    return {"fiyat": fiyat, "gunluk": tg, "dort": t4, "saatlik": t1, "uyum": uyum, "egilim": egilim,
+            "destek": destek, "direnc": direnc, "pivot": pivotlar(gunluk), "fib": fibonacci(dort, t4["yon"]),
+            "mum4": mum_formasyonu(dort), "mum1g": mum_formasyonu(gunluk), "uyumsuzluk": rsi_uyumsuzluk(dort),
+            "atr4": atr4, "yuvarlak": yuvarlak_rakam(fiyat), "senaryo": senaryo}
+
+
+def egilim_serisi(m: list[dict]) -> list[int]:
+    """Geçmiş test için: tek zaman diliminde her mum için trend yönü (SMA200 + SMA50 eğimi + yapı)."""
+    out = [0] * len(m)
+    for i in range(220, len(m)):
+        out[i] = trend(m[max(0, i - 260):i + 1])["yon"]
+    return out
