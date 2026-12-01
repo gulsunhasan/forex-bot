@@ -287,34 +287,66 @@ def kisa_grafik_url(cfg: dict, genislik: int = 800, yukseklik: int = 450) -> str
         return None
 
 
-def mum_grafigi(dort: list[dict], a: dict, baslik: str, mum_sayisi: int = 60) -> str | None:
-    """4 saatlik mum grafiği + destek/direnç, stop ve hedef çizgileri."""
+def mum_grafigi(dort: list[dict], a: dict, baslik: str, mum_sayisi: int = 70) -> str | None:
+    """Profesyonel 4 saatlik grafik: mumlar, SMA20/50, destek/direnç, son fiyat; senaryo varsa
+    girişten sağa doğru risk (kırmızı) ve ödül (yeşil) kutuları; yoksa iki tarafın tetikleri.
+    Her çizginin üzerinde fiyat etiketi."""
     m = dort[-mum_sayisi:]
-    hassas = 6 if m[-1]["c"] < 10 else 2
-    mum = [{"x": int(x["t"].timestamp() * 1000), "o": round(x["o"], hassas), "h": round(x["h"], hassas),
-            "l": round(x["l"], hassas), "c": round(x["c"], hassas)} for x in m]
-    bas, son = mum[0]["x"], mum[-1]["x"]
+    ref = m[-1]["c"]
+    hassas = 6 if ref < 1 else 5 if ref < 10 else 3 if ref < 1000 else 1
+    yuv = lambda v: round(v, hassas)
+    adim = 4 * 3600 * 1000
+    xs = [int(x["t"].timestamp() * 1000) for x in m]
+    bas, son = xs[0], xs[-1]
+    gelecek = son + 14 * adim  # sağda senaryo alanı
+    c_tum = [x["c"] for x in dort]
+    s20, s50 = g.sma(c_tum, 20)[-len(m):], g.sma(c_tum, 50)[-len(m):]
 
-    def cizgi(y, renk, ad, kesik=(6, 4), kalinlik=2):
-        return {"type": "line", "label": ad, "data": [{"x": bas, "y": round(y, hassas)}, {"x": son, "y": round(y, hassas)}],
-                "borderColor": renk, "borderWidth": kalinlik, "borderDash": list(kesik), "pointRadius": 0}
+    setler = [{"label": "4s mum", "data": [{"x": x, "o": yuv(k["o"]), "h": yuv(k["h"]), "l": yuv(k["l"]), "c": yuv(k["c"])}
+                                         for x, k in zip(xs, m)]},
+              {"type": "line", "label": "SMA20", "data": [{"x": x, "y": yuv(v)} for x, v in zip(xs, s20) if v],
+               "borderColor": "#f39c12", "borderWidth": 1.5, "pointRadius": 0},
+              {"type": "line", "label": "SMA50", "data": [{"x": x, "y": yuv(v)} for x, v in zip(xs, s50) if v],
+               "borderColor": "#2980b9", "borderWidth": 1.5, "pointRadius": 0}]
+    notlar: dict = {}
 
-    setler = [{"label": baslik, "data": mum}]
-    for i, (lv, n) in enumerate(a["direnc"][:2]):
-        setler.append(cizgi(lv, "#e08a00", f"Direnç {i + 1} ({n}x)", (3, 3), 1))
-    for i, (lv, n) in enumerate(a["destek"][:2]):
-        setler.append(cizgi(lv, "#1e88e5", f"Destek {i + 1} ({n}x)", (3, 3), 1))
+    def cizgi(ad, y, renk, yazi, kesik=(6, 4), kalinlik=2, x0=bas, x1=gelecek):
+        notlar[ad] = {"type": "line", "xMin": x0, "xMax": x1, "yMin": y, "yMax": y, "borderColor": renk,
+                      "borderWidth": kalinlik, "borderDash": list(kesik),
+                      "label": {"display": True, "enabled": True, "content": f"{yazi} {yuv(y)}", "position": "end",
+                                "backgroundColor": renk, "color": "white", "font": {"size": 11}}}
+
+    def kutu(ad, y0, y1, renk):
+        notlar[ad] = {"type": "box", "xMin": son, "xMax": gelecek, "yMin": min(y0, y1), "yMax": max(y0, y1),
+                      "backgroundColor": renk, "borderWidth": 0}
+
+    yakin = 0.4 * (a.get("atr4") or 0)  # giriş/son fiyata bu kadar yakın seviye etiketi gizlenir (üst üste binmesin)
+    referanslar = [ref] + ([a["senaryo"]["giris"]] if a.get("senaryo") else [])
+    seviye = lambda lv: all(abs(lv - r_) > yakin for r_ in referanslar)
+    for i, (lv, n) in enumerate([b for b in a["direnc"] if seviye(b[0])][:2]):
+        cizgi(f"r{i}", lv, "#e67e22", f"Direnç ({n}x)", (3, 3), 1)
+    for i, (lv, n) in enumerate([b for b in a["destek"] if seviye(b[0])][:2]):
+        cizgi(f"s{i}", lv, "#3498db", f"Destek ({n}x)", (3, 3), 1)
+    cizgi("fiyat", ref, "#555555", "Son", (1, 2), 1)
     sc = a.get("senaryo")
     if sc:
-        setler += [cizgi(sc["stop"], "#d63b3b", "Stop"), cizgi(sc["hedef1"], "#2e9e44", "Hedef 1"),
-                   cizgi(sc["hedef2"], "#1b5e20", "Hedef 2", (2, 2))]
-    else:  # yön belli değil: iki tarafın tetik seviyeleri (trafik ışığı: 🟢 long, 🟣 short)
+        kutu("risk", sc["giris"], sc["stop"], "rgba(214,59,59,0.16)")
+        kutu("odul", sc["giris"], sc["hedef2"], "rgba(46,158,68,0.14)")
+        cizgi("stop", sc["stop"], "#c0392b", "Stop", (6, 4), 2, son, gelecek)
+        cizgi("h1", sc["hedef1"], "#27ae60", "Hedef 1", (6, 4), 2, son, gelecek)
+        cizgi("h2", sc["hedef2"], "#1e8449", "Hedef 2", (2, 2), 2, son, gelecek)
+        cizgi("giris", sc["giris"], "#2c3e50", "Giriş", (1, 0), 2, son, gelecek)
+    else:
         iki = a.get("senaryolar", {})
         if iki.get("long", {}).get("tetik"):
-            setler.append(cizgi(iki["long"]["tetik"], "#2e9e44", "LONG tetik (üstünde kapanış)", (8, 3), 2))
+            cizgi("lt", iki["long"]["tetik"], "#27ae60", "LONG üstünde", (8, 3), 2)
         if iki.get("short", {}).get("tetik"):
-            setler.append(cizgi(iki["short"]["tetik"], "#8e44ad", "SHORT tetik (altında kapanış)", (8, 3), 2))
+            cizgi("st", iki["short"]["tetik"], "#8e44ad", "SHORT altında", (8, 3), 2)
+    ys = [k["l"] for k in m] + [k["h"] for k in m] + [v["yMin"] for v in notlar.values()] + [v["yMax"] for v in notlar.values()]
+    pay = (max(ys) - min(ys)) * 0.04
     cfg = {"type": "candlestick", "data": {"datasets": setler},
-           "options": {"plugins": {"legend": {"position": "bottom"},
-                                   "title": {"display": True, "text": baslik}}}}
-    return kisa_grafik_url(cfg)
+           "options": {"plugins": {"legend": {"position": "bottom"}, "title": {"display": True, "text": baslik, "font": {"size": 15}},
+                                   "annotation": {"annotations": notlar}},
+                       "scales": {"x": {"min": bas, "max": gelecek},
+                                  "y": {"min": yuv(min(ys) - pay), "max": yuv(max(ys) + pay), "position": "right"}}}}
+    return kisa_grafik_url(cfg, 900, 520)

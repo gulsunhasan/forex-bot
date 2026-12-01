@@ -50,6 +50,7 @@ import gecmis  # noqa: E402
 import piyasa_arastirma  # noqa: E402
 import islem_plani  # noqa: E402
 import karne  # noqa: E402
+import kurumsal  # noqa: E402
 import kasa  # noqa: E402
 import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
@@ -60,7 +61,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "9.2"
+SURUM = "9.3"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -1046,6 +1047,28 @@ def uzman_verisi(sembol: str) -> tuple[dict, list[dict]]:
     return uzman.analiz(gunluk, dort, saatlik), dort
 
 
+def kurumsal_satirlari(sembol: str) -> list[str]:
+    """COT (CFTC) fon pozisyonları + kripto için Binance vadeli kalabalık verisi. Hata olursa boş."""
+    out = []
+    try:
+        for kod in kurumsal.sembol_cot_kodlari(ticker(sembol), sembol):
+            c = kurumsal.cot(kod)
+            if c:
+                out.append(kurumsal.cot_yorum(c))
+        if kripto_mu(sembol):
+            p_ = kurumsal.binance_pozisyon(coin_adi(sembol))
+            if p_:
+                try:
+                    m = kapanmis(kaynaklar.binance_mumlar(coin_adi(sembol), "1h", limit=30), "1h")
+                    deg = m[-1]["c"] / m[-25]["c"] - 1 if len(m) > 25 else None
+                except Exception:
+                    deg = None
+                out += kurumsal.binance_yorum(p_, deg)
+    except Exception:
+        pass
+    return out
+
+
 def uzman_mesaji(sembol: str, sonuc: dict | None = None) -> tuple[str, dict | None]:
     """sonuc verilirse analiz ve 4s mumları içine yazılır (grafik ve senaryo kaydı için)."""
     sembol = sembol.upper().replace("/", "")
@@ -1088,6 +1111,9 @@ def uzman_mesaji(sembol: str, sonuc: dict | None = None) -> tuple[str, dict | No
             sat.append("  ⚠️ Yüksek etkili veri öncesi/sonrası sert hareket ve stop kayması olabilir.")
     else:
         sat.append("• Önemli veri yok (ya da takvim alınamadı)")
+    kur = kurumsal_satirlari(sembol)
+    if kur:
+        sat += ["", "🏦 Büyük oyuncular ve kalabalık:"] + [f"• {x}" for x in kur]
     sat += ["", f"5️⃣ Sonuç: uyum puanı {a['uyum']:+d} (günlük×2 + 4s + 1s) → {ok[a['egilim']]} eğilim"]
     kald = durum_oku().get("_plan", {}).get("kaldirac", 10)
     dugmeler = []
