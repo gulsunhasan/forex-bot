@@ -90,4 +90,8 @@ def grafik_url(saatlik: list[dict], plan: dict, baslik: str) -> str:
         {"label": "Giriş", "data": yatay(plan["fiyat"]), "borderColor": "#999999", "borderDash": [2, 3], "fill": False, "pointRadius": 0},
     ]}, "options": {"title": {"display": True, "text": baslik}, "legend": {"position": "bottom"},
                     "scales": {"yAxes": [{"ticks": {"min": alt, "max": ust}}]}}}
-    return "https://quickchart.io/chart?w=700&h=400&c=" + urllib.parse.quote(json.dumps(cfg, separators=(",", ":")))
+    import uzman  # kısa link (uzun URL Telegram'da reddedilebilir); olmazsa uzun URL
+    cfg["options"] = {"plugins": {"title": {"display": True, "text": baslik}, "legend": {"position": "bottom"}},
+                      "scales": {"y": {"min": alt, "max": ust}}}
+    return uzman.kisa_grafik_url(cfg, 700, 400) or (
+        "https://quickchart.io/chart?w=700&h=400&c=" + urllib.parse.quote(json.dumps(cfg, separators=(",", ":"))))

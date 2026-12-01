@@ -240,3 +240,45 @@ def egilim_serisi(m: list[dict]) -> list[int]:
     for i in range(220, len(m)):
         out[i] = trend(m[max(0, i - 260):i + 1])["yon"]
     return out
+
+
+# ================================================================ grafik
+
+def kisa_grafik_url(cfg: dict, genislik: int = 800, yukseklik: int = 450) -> str | None:
+    """quickchart.io'ya grafik ayarını gönderir, Telegram'a verilecek kısa resim linkini döndürür."""
+    govde = json.dumps({"chart": cfg, "version": "3", "width": genislik, "height": yukseklik,
+                        "backgroundColor": "white"}).encode()
+    req = urllib.request.Request("https://quickchart.io/chart/create", data=govde,
+                                 headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=SSL_CTX) as r:
+            return json.load(r).get("url")
+    except Exception:
+        return None
+
+
+def mum_grafigi(dort: list[dict], a: dict, baslik: str, mum_sayisi: int = 60) -> str | None:
+    """4 saatlik mum grafiği + destek/direnç, stop ve hedef çizgileri."""
+    m = dort[-mum_sayisi:]
+    hassas = 6 if m[-1]["c"] < 10 else 2
+    mum = [{"x": int(x["t"].timestamp() * 1000), "o": round(x["o"], hassas), "h": round(x["h"], hassas),
+            "l": round(x["l"], hassas), "c": round(x["c"], hassas)} for x in m]
+    bas, son = mum[0]["x"], mum[-1]["x"]
+
+    def cizgi(y, renk, ad, kesik=(6, 4), kalinlik=2):
+        return {"type": "line", "label": ad, "data": [{"x": bas, "y": round(y, hassas)}, {"x": son, "y": round(y, hassas)}],
+                "borderColor": renk, "borderWidth": kalinlik, "borderDash": list(kesik), "pointRadius": 0}
+
+    setler = [{"label": baslik, "data": mum}]
+    for i, (lv, n) in enumerate(a["direnc"][:2]):
+        setler.append(cizgi(lv, "#e08a00", f"Direnç {i + 1} ({n}x)", (3, 3), 1))
+    for i, (lv, n) in enumerate(a["destek"][:2]):
+        setler.append(cizgi(lv, "#1e88e5", f"Destek {i + 1} ({n}x)", (3, 3), 1))
+    sc = a.get("senaryo")
+    if sc:
+        setler += [cizgi(sc["stop"], "#d63b3b", "Stop"), cizgi(sc["hedef1"], "#2e9e44", "Hedef 1"),
+                   cizgi(sc["hedef2"], "#1b5e20", "Hedef 2", (2, 2))]
+    cfg = {"type": "candlestick", "data": {"datasets": setler},
+           "options": {"plugins": {"legend": {"position": "bottom"},
+                                   "title": {"display": True, "text": baslik}}}}
+    return kisa_grafik_url(cfg)

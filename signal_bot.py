@@ -55,7 +55,7 @@ import strateji  # noqa: E402
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "8.2"
+SURUM = "8.3"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -67,6 +67,8 @@ KONTROL_SN = 15 * 60          # 15 dakikada bir veri kontrolü
 OZET_SAATI = 9                # her gün 09:00 özet
 RISK = 0.01                   # işlem başı risk: hesabın %1'i
 RISK_TXT = f"%{RISK * 100:g}"
+UZMAN_SN = 60 * 60            # uzman alarmı ve senaryo takibi saatte bir
+SENARYO_OMRU_GUN = 7          # senaryo bu kadar günde hedef/stop görmezse kapanır
 ALARM_SN = 2 * 60             # fiyat alarmları 2 dakikada bir kontrol edilir
 YEDEK_GUNU = 6                # her pazar (0=pzt) günlük özetle birlikte otomatik yedek
 HATA_UYARI = 3                # bir parite art arda bu kadar hata verirse Telegram'a uyarı
@@ -1011,17 +1013,24 @@ def _para_birimleri(sembol: str) -> set[str]:
     return {"USD"}
 
 
-def uzman_mesaji(sembol: str) -> tuple[str, dict | None]:
+def uzman_verisi(sembol: str) -> tuple[dict, list[dict]]:
+    tum, _ = mumlar_al(sembol)
+    if "1h" in tum:
+        saatlik = tum["1h"]
+    elif kripto_mu(sembol):
+        saatlik = kapanmis(kaynaklar.binance_mumlar(coin_adi(sembol), "1h", limit=1000), "1h")
+    else:
+        saatlik = kapanmis(yahoo(sembol, "1h", "60d"), "1h")
+    return uzman.analiz(tum["1d"], tum["4h"], saatlik), tum["4h"]
+
+
+def uzman_mesaji(sembol: str, sonuc: dict | None = None) -> tuple[str, dict | None]:
+    """sonuc verilirse analiz ve 4s mumları içine yazılır (grafik ve senaryo kaydı için)."""
     sembol = sembol.upper().replace("/", "")
     try:
-        tum, kaynak = mumlar_al(sembol)
-        if "1h" in tum:
-            saatlik = tum["1h"]
-        elif kripto_mu(sembol):
-            saatlik = kapanmis(kaynaklar.binance_mumlar(coin_adi(sembol), "1h", limit=1000), "1h")
-        else:
-            saatlik = kapanmis(yahoo(sembol, "1h", "60d"), "1h")
-        a = uzman.analiz(tum["1d"], tum["4h"], saatlik)
+        a, dort = uzman_verisi(sembol)
+        if sonuc is not None:
+            sonuc["a"], sonuc["dort"] = a, dort
     except Exception as e:
         return (f"❗ {sembol}: analiz için veri alınamadı ({type(e).__name__}).", None)
     f = lambda x: fy(sembol, x)
@@ -1073,12 +1082,162 @@ def uzman_mesaji(sembol: str) -> tuple[str, dict | None]:
         kald = durum_oku().get("_plan", {}).get("kaldirac", 10)
         dugme = satir_dugmeler([
             (f"⚡ Plan: {yad}, 100$ risk", f"/plan {sembol} {100 / risk_yuzde:.0f} {kald:g} {100 * sc['rr2']:.0f} 100 {yad.lower()}"),
-            ("🔄 Yenile", f"/uzman {sembol}")], 1)
+            ("📌 Senaryoyu takip et", f"/takip {sembol}"), ("🤖 Yapay zekâ yorumu", f"/uzmanyz {sembol}"),
+            ("🔄 Yenile", f"/uzman {sembol}")], 2)
     else:
         sat.append("📋 Zaman dilimleri uyumlu değil → profesyonel yaklaşım: işlem yok, beklemek de bir pozisyondur.")
-        dugme = satir_dugmeler([("🔄 Yenile", f"/uzman {sembol}"), ("⚡ Yine de plan", f"/plan {sembol}")], 2)
+        dugme = satir_dugmeler([("🔄 Yenile", f"/uzman {sembol}"), ("⚡ Yine de plan", f"/plan {sembol}"),
+                                ("🤖 Yapay zekâ yorumu", f"/uzmanyz {sembol}")], 2)
     sat += ["", UZMAN_TEST[tur(sembol)], "Bot işlem açmaz; yatırım tavsiyesi değildir."]
     return "\n".join(sat), dugme
+
+
+UZMAN_TARAMA_COIN = ["BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "ADA", "AVAX", "LINK", "SUI"]
+
+
+def uzman_tarama(pairs: list[str]) -> list[tuple[str, dict]]:
+    from concurrent.futures import ThreadPoolExecutor
+    semboller = list(dict.fromkeys(pairs + evren.FOREX + UZMAN_TARAMA_COIN))
+
+    def tek(sym):
+        try:
+            return sym, uzman_verisi(sym)[0]
+        except Exception:
+            return sym, None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        return [(s_, a) for s_, a in ex.map(tek, semboller) if a]
+
+
+def uzman_tarama_mesaji(sonuc: list[tuple[str, dict]]) -> tuple[str, dict | None]:
+    senaryolu = sorted([x for x in sonuc if x[1]["senaryo"]], key=lambda x: -abs(x[1]["uyum"]))
+    sat = [f"🧠 Uzman taraması — {len(sonuc)} sembol, {len(senaryolu)} senaryo", ""]
+    for sym, a in senaryolu:
+        sc = a["senaryo"]
+        sat.append(f"{'🟢 LONG ' if sc['yon'] == 1 else '🔴 SHORT'} {sym:7} uyum {a['uyum']:+d} • stop {fy(sym, sc['stop'])}"
+                   f" • H1 {fy(sym, sc['hedef1'])} (1:{sc['rr1']:.1f})")
+    if not senaryolu:
+        sat.append("Hiçbir sembolde zaman dilimleri uyumlu değil → profesyonel cevap: bekle.")
+    kararsiz = [sym for sym, a in sonuc if not a["senaryo"]]
+    sat += ["", f"⚪ Uyumsuz/kararsız ({len(kararsiz)}): " + ", ".join(kararsiz[:30]),
+            "Forexte yöntemin kanıtlanmış avantajı yok; senaryo bir harita, garanti değil. Ayrıntı için dokun."]
+    dugme = satir_dugmeler([(f"{'🟢' if a['senaryo']['yon'] == 1 else '🔴'} {sym}", f"/uzman {sym}")
+                            for sym, a in senaryolu[:12]], 3) if senaryolu else None
+    return "\n".join(sat), dugme
+
+
+def senaryo_kaydet(sembol: str, a: dict, kaynak: str) -> dict | None:
+    """Açık senaryo yoksa kaydeder; aynı sembol+yönde açık varsa None."""
+    sc = a.get("senaryo")
+    if not sc:
+        return None
+    durum = durum_oku()
+    liste = durum.setdefault("_senaryolar", [])
+    if any(x["sembol"] == sembol and x["yon"] == sc["yon"] and x["durum"] == "acik" for x in liste):
+        return None
+    kayit = {"no": max((x["no"] for x in liste), default=0) + 1, "sembol": sembol, "yon": sc["yon"],
+             "giris": sc["giris"], "stop": sc["stop"], "hedef1": sc["hedef1"], "hedef2": sc["hedef2"],
+             "rr1": round(sc["rr1"], 2), "uyum": a["uyum"], "kaynak": kaynak,
+             "acilis": datetime.now(timezone.utc).isoformat(timespec="minutes"), "durum": "acik"}
+    liste.append(kayit)
+    durum_yaz(durum)
+    return kayit
+
+
+def senaryolari_kontrol(tg: Telegram) -> None:
+    """Açık senaryoların saatlik mumlarına bakar: önce stop mu (−1R) hedef 1 mi (+rr1 R)? Bildirir."""
+    liste = durum_oku().get("_senaryolar", [])
+    kapananlar = {}
+    for x in liste:
+        if x["durum"] != "acik":
+            continue
+        try:
+            acilis = datetime.fromisoformat(x["acilis"])
+            if kripto_mu(x["sembol"]):
+                m = kapanmis(kaynaklar.binance_mumlar(coin_adi(x["sembol"]), "1h", limit=200), "1h")
+            else:
+                m = kapanmis(yahoo(x["sembol"], "1h", "1mo"), "1h")
+        except Exception:
+            continue
+        sonuc = None
+        for mm in m:
+            if mm["t"] <= acilis:
+                continue
+            stop_oldu = mm["l"] <= x["stop"] if x["yon"] == 1 else mm["h"] >= x["stop"]
+            hedef_oldu = mm["h"] >= x["hedef1"] if x["yon"] == 1 else mm["l"] <= x["hedef1"]
+            if stop_oldu:  # aynı mumda ikisi = stop (temkinli)
+                sonuc = ("stop", -1.0)
+                break
+            if hedef_oldu:
+                sonuc = ("hedef", x["rr1"])
+                break
+        if not sonuc and m and datetime.now(timezone.utc) - acilis > timedelta(days=SENARYO_OMRU_GUN):
+            risk = abs(x["giris"] - x["stop"])
+            sonuc = ("sure", round(x["yon"] * (m[-1]["c"] - x["giris"]) / risk, 2) if risk else 0.0)
+        if sonuc:
+            kapananlar[x["no"]] = sonuc
+            ikon = {"hedef": "🎯", "stop": "🛑", "sure": "⌛"}[sonuc[0]]
+            ad = {"hedef": "Hedef 1'e ulaştı", "stop": "stop oldu",
+                  "sure": f"{SENARYO_OMRU_GUN} günde sonuçlanmadı, kapandı"}[sonuc[0]]
+            tg.gonder(f"{ikon} Senaryo #{x['no']} {x['sembol']} {'LONG' if x['yon'] == 1 else 'SHORT'}: {ad} ({sonuc[1]:+.1f}R)\n"
+                      "Uzman karnesi: /uzmankarne")
+    if kapananlar:
+        d = durum_oku()  # arada başka kayıt eklenmiş olabilir: güncel listeye işle
+        for x in d.get("_senaryolar", []):
+            if x["no"] in kapananlar:
+                x.update(durum=kapananlar[x["no"]][0], r=kapananlar[x["no"]][1],
+                         kapanis=datetime.now(timezone.utc).isoformat(timespec="minutes"))
+        durum_yaz(d)
+
+
+def uzman_karne_mesaji() -> str:
+    liste = durum_oku().get("_senaryolar", [])
+    if not liste:
+        return ("📋 Uzman karnesi boş. Senaryolar 📌 Takip et düğmesiyle ya da saatlik otomatik uzman alarmıyla eklenir;\n"
+                "bot her birini izleyip Hedef 1 (+R) veya stop (−1R) olunca kaydeder.")
+    kapali = [x for x in liste if x["durum"] != "acik"]
+    acik = [x for x in liste if x["durum"] == "acik"]
+    sat = ["📋 Uzman karnesi (canlı, maliyet hariç, R = riske edilen birim)"]
+    if kapali:
+        kazanan = [x for x in kapali if x["r"] > 0]
+        toplam = sum(x["r"] for x in kapali)
+        sat.append(f"Kapanan {len(kapali)} • isabet %{len(kazanan) / len(kapali) * 100:.0f} • toplam {toplam:+.1f}R"
+                   f" • işlem başı {toplam / len(kapali):+.2f}R")
+        sat.append(f"(Her işleme 100$ riskle girseydin: toplam {toplam * 100:+,.0f}$)")
+        for x in kapali[-8:]:
+            sat.append(f"  {'✅' if x['r'] > 0 else '❌'} #{x['no']} {x['sembol']} {'L' if x['yon'] == 1 else 'S'} {x['r']:+.1f}R ({x['durum']})")
+    if acik:
+        sat.append(f"\nAçık {len(acik)}:")
+        for x in acik[-8:]:
+            sat.append(f"  ⏳ #{x['no']} {x['sembol']} {'LONG' if x['yon'] == 1 else 'SHORT'} giriş {fy(x['sembol'], x['giris'])}"
+                       f" • stop {fy(x['sembol'], x['stop'])} • H1 {fy(x['sembol'], x['hedef1'])}")
+    sat.append("\nAz sayıda işlemle karne yanıltıcı olabilir; en az 30–50 senaryo sonra anlam kazanır.")
+    return "\n".join(sat)
+
+
+def uzman_alarm(tg: Telegram, pairs: list[str]) -> None:
+    """Saatlik: ana listede yeni senaryo oluştuysa (eğilim 0 → ±1) bildir ve takibe al. İlk görüşte bildirmez."""
+    durum = durum_oku()
+    if durum.get("_uzman_bildirim", True) is False:
+        return
+    onceki = durum.get("_uzman_egilim", {})
+    yeni_egilim = {}
+    for sym in pairs:
+        try:
+            a, _ = uzman_verisi(sym)
+        except Exception:
+            continue
+        yeni_egilim[sym] = a["egilim"]
+        if a["egilim"] and sym in onceki and onceki[sym] != a["egilim"]:
+            kayit = senaryo_kaydet(sym, a, "otomatik")
+            if kayit:
+                sc = a["senaryo"]
+                tg.gonder(f"🧠 Yeni uzman senaryosu #{kayit['no']}: {sym} {'🟢 LONG' if sc['yon'] == 1 else '🔴 SHORT'}"
+                          f" (uyum {a['uyum']:+d})\nGiriş {fy(sym, sc['giris'])} • stop {fy(sym, sc['stop'])} • "
+                          f"H1 {fy(sym, sc['hedef1'])} (1:{sc['rr1']:.1f})\nTakipte; sonuç gelince haber veririm.",
+                          satir_dugmeler([("🧠 Ayrıntı + grafik", f"/uzman {sym}")]))
+    d = durum_oku()
+    d["_uzman_egilim"] = {**onceki, **yeni_egilim}
+    durum_yaz(d)
 
 
 def canli_firsat_mesaji(son_sonuc: list[dict]) -> tuple[str, dict | None]:
@@ -1503,7 +1662,8 @@ ANA_KLAVYE = {"keyboard": [["🎯 Canlı fırsat", "🧠 Uzman analizi", "⚡ İ
 
 MENU_KOMUTLARI = [
     ("menu", "Ana menü ve düğmeler"), ("canli", "Canlı fırsat: nereden al, nereden sat"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
-    ("plan", "İşlem planı: TP, SL, kaldıraç"),
+    ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
+    ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
     ("rapor", "Haftalık rapor"), ("durum", "Tüm piyasalar, 3 vade"), ("detay", "Bir sembolün ayrıntısı"),
     ("analiz", "Geçmiş analiz"), ("tara", "Tarama: coinler, BIST, ABD, Almanya, forex"),
@@ -1880,7 +2040,9 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/yz soru — yapay zekâya sor (web'de arar)\n"
           "/piyasa — yapay zekâ ile günün piyasa özeti\n"
           "/uzman EURUSD — uzman analizi: günlük/4s/1s trend, destek-direnç, pivot,\n"
-          "   Fibonacci, mum formasyonu, haber takvimi, senaryo (giriş/stop/hedef)\n"
+          "   Fibonacci, mum formasyonu, haber takvimi, senaryo (giriş/stop/hedef) + mum grafiği\n"
+          "/uzman tara — forex + coinler + listende senaryo olanlar\n"
+          "/uzmankarne — takip edilen senaryoların sonucu (saatte bir kontrol, otomatik alarm)\n"
           "/plan ETH 5000 20 100 50 — işlem planı: giriş, kâr al, stop, likidasyon,\n"
           "   grafik ve geçmiş isabet (pozisyon $, kaldıraç, hedef kâr $, en fazla zarar $)\n"
           "/canli — canlı fırsat: nereden al, nereden sat (stop), kâr alma\n"
@@ -1981,12 +2143,63 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder("☰ Diğer işlemler:", DIGER_DUGMELER)
     elif ad in ("/uzman", "/teknik"):
         if not arg:
-            tg.gonder("🧠 Hangi araç için uzman analizi?",
-                      sembol_dugmeleri("/uzman", ["BTC", "ETH", "SOL", "XRP", "DOGE"] + pairs))
+            dugme = sembol_dugmeleri("/uzman", ["BTC", "ETH", "SOL", "XRP", "DOGE"] + pairs)
+            dugme["inline_keyboard"].insert(0, [{"text": "🔎 Hepsini tara", "callback_data": "/uzman tara"},
+                                                {"text": "📋 Uzman karnesi", "callback_data": "/uzmankarne"}])
+            tg.gonder("🧠 Hangi araç için uzman analizi?", dugme)
         else:
-            tg.gonder("🧠 Analiz ediliyor (günlük → 4s → 1s, seviyeler, takvim)...")
-            metin, dugme = uzman_mesaji(arg.split()[0])
+            hedef = arg.split()[0].lower()
+            if hedef in ("tara", "tarama"):
+                tg.gonder("🧠 Uzman taraması (forex + coinler + listen, ~1 dk)...")
+                metin, dugme = uzman_tarama_mesaji(uzman_tarama(pairs))
+                tg.gonder(metin, dugme)
+                return son_sonuc
+            tg.gonder("🧠 Analiz ediliyor (günlük → 4s → 1s, seviyeler, takvim, grafik)...")
+            veri: dict = {}
+            metin, dugme = uzman_mesaji(arg.split()[0], veri)
+            if veri.get("a"):
+                sym = arg.split()[0].upper()
+                sc = veri["a"].get("senaryo")
+                baslik = f"{sym} 4s — " + ((("LONG" if sc["yon"] == 1 else "SHORT") + " senaryosu") if sc else "senaryo yok")
+                url = uzman.mum_grafigi(veri["dort"], veri["a"], baslik)
+                if url:
+                    tg.foto_gonder(url, baslik)
             tg.gonder(metin, dugme)
+    elif ad == "/takip":
+        if not arg:
+            tg.gonder(uzman_karne_mesaji())
+        else:
+            sym = arg.split()[0].upper()
+            try:
+                a, _ = uzman_verisi(sym)
+            except Exception as e:
+                tg.gonder(f"❗ {sym}: veri alınamadı ({type(e).__name__})")
+                return son_sonuc
+            kayit = senaryo_kaydet(sym, a, "elle")
+            if kayit:
+                tg.gonder(f"📌 Senaryo #{kayit['no']} takipte: {sym} {'LONG' if kayit['yon'] == 1 else 'SHORT'} • "
+                          f"stop {fy(sym, kayit['stop'])} • H1 {fy(sym, kayit['hedef1'])}\nSaatte bir kontrol edip sonucu bildiririm.")
+            else:
+                tg.gonder(f"{sym}: şu an senaryo yok ya da aynı yönde zaten takipte. Karne: /uzmankarne")
+    elif ad == "/uzmankarne":
+        tg.gonder(uzman_karne_mesaji())
+    elif ad == "/uzmanyz":
+        sym = arg.split()[0].upper() if arg else ""
+        if not sym:
+            tg.gonder("Kullanım: /uzmanyz EURUSD")
+        elif not yz.saglayici(yz_tercih()):
+            tg.gonder("🤖 Yapay zekâ anahtarı yok. Ücretsiz Gemini eklemek için: /anahtar")
+        else:
+            tg.gonder(f"🤖 {yz_adi()} raporu yorumluyor...")
+            rapor_metni, _ = uzman_mesaji(sym)
+            soru = (f"Aşağıdaki {sym} uzman analiz raporunu deneyimli bir trader gözüyle yorumla: en önemli 3 nokta, "
+                    "senaryonun zayıf yanları, dikkat edilecek haber/seviye. Kişisel tavsiye verme, kısa yaz.\n\n" + rapor_metni)
+            tg.gonder(yz.sor(soru, "", tercih=yz_tercih()) or "🤖 Yanıt alınamadı.")
+    elif ad == "/uzmanbildirim":
+        d = durum_oku()
+        d["_uzman_bildirim"] = not d.get("_uzman_bildirim", True)
+        durum_yaz(d)
+        tg.gonder(f"🧠 Otomatik uzman alarmı {'AÇIK' if d['_uzman_bildirim'] else 'KAPALI'}.")
     elif ad == "/plan":
         if not arg:
             tg.gonder("⚡ Hangi araç için işlem planı? (sonra kaldıraç, hedef ve pozisyonu düğmeyle değiştirebilirsin)",
@@ -2113,6 +2326,7 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {yz_adi()}.\n\n"
               + durum_tablosu(son_sonuc) + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
     son_kontrol = son_alarm = time.time()
+    son_uzman = time.time() - UZMAN_SN + 300  # ilk uzman kontrolü açılıştan 5 dk sonra
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
     while True:
         try:
@@ -2124,6 +2338,10 @@ def calis(pairs: list[str], tg: Telegram) -> None:
             if time.time() - son_alarm >= ALARM_SN:
                 alarmlari_kontrol(tg)
                 son_alarm = time.time()
+            if time.time() - son_uzman >= UZMAN_SN:
+                senaryolari_kontrol(tg)
+                uzman_alarm(tg, aktif_pairs(pairs))
+                son_uzman = time.time()
             simdi = datetime.now()
             if simdi.hour >= OZET_SAATI and son_ozet_gunu != simdi.date():
                 tg.gonder("☀️ Günlük özet\n" + durum_tablosu(son_sonuc))
