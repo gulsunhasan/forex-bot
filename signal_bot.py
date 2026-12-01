@@ -52,10 +52,11 @@ import karne  # noqa: E402
 import kasa  # noqa: E402
 import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
+import grafik  # noqa: E402
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "8.3"
+SURUM = "9.0"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -218,6 +219,14 @@ def mumlar_al(pair: str) -> tuple[dict[str, list[dict]], str]:
 
 # ================================================================ analiz
 
+def _bar_sayisi(poz: list[int]) -> int:
+    """Son pozisyon kaç mumdur değişmeden sürüyor (günlükte = gün)."""
+    for i in range(1, len(poz)):
+        if poz[-1 - i] != poz[-1]:
+            return i
+    return len(poz)
+
+
 def vade_analiz(pair: str, vade: str, mumlar: list[dict], interval: str) -> dict:
     if tur(pair) in ("kripto", "endeks"):
         ayar = strateji.KRIPTO_VADELER[vade]
@@ -242,7 +251,7 @@ def vade_analiz(pair: str, vade: str, mumlar: list[dict], interval: str) -> dict
         "fiyat": kapanis[-1], "zaman": mumlar[-1]["t"].strftime("%Y-%m-%d %H:%M UTC"),
         "oto": strateji.oto_kaldirac(kapanis, bar_yil, **oto_ayar),
         "oynaklik": strateji.oynaklik(kapanis, bar_yil), "oto_tavan": oto_ayar["tavan"],
-        "oto_hedef": oto_ayar["hedef"], **d,
+        "oto_hedef": oto_ayar["hedef"], "gun": _bar_sayisi(poz), **d,
     }
 
 
@@ -663,7 +672,7 @@ def _tek_tarama(sembol: str, kripto: bool) -> dict | None:
             m = kapanmis(yahoo(sembol, "1d", "2y"), "1d")
         if len(m) < 210:
             return None
-        sonuc = {"fiyat": m[-1]["c"], "zaman": m[-1]["t"].strftime("%Y-%m-%d")}
+        sonuc = {"fiyat": m[-1]["c"], "zaman": m[-1]["t"].strftime("%Y-%m-%d"), "sembol": sembol, "kripto": kripto}
         for v in ("orta", "uzun"):
             if sembol.endswith("=X"):
                 poz, d = strateji.forex_pozisyonlar(m, **FOREX_AYAR)
@@ -673,6 +682,9 @@ def _tek_tarama(sembol: str, kripto: bool) -> dict | None:
                 poz, d = strateji.kripto_pozisyonlar(m, stop=a["stop"], sma_n=a["sma_n"])
                 durum = {1: "LONG", 0: "NAKİT"}[poz[-1]]
             sonuc[v] = durum
+            sonuc[f"{v}_d"] = {"stop": d.get("stop"), "sma": d.get("sma200"), "bekle_zirve": d.get("bekle_zirve"),
+                               "neden": d.get("neden", ""), "rsi": d.get("rsi"), "adx": d.get("adx"),
+                               "gun": _bar_sayisi(poz)}
             if v == "uzun":
                 sonuc["stop"] = d.get("stop")
         eski = gecmis._gecmis_fiyat(m, 91)
@@ -1240,83 +1252,194 @@ def uzman_alarm(tg: Telegram, pairs: list[str]) -> None:
     durum_yaz(d)
 
 
-def canli_firsat_mesaji(son_sonuc: list[dict]) -> tuple[str, dict | None]:
-    """Şu an kuralın AL dediği semboller için: nereden al, nereden sat (stop), kâr nasıl alınır.
-    Alımda olmayanlar için: hangi fiyatın üstünde AL gelir. Sadece test edilmiş orta/uzun vade."""
-    son_degisim = {}
-    for k in karne.log_oku(LOG_DOSYASI):
-        son_degisim[(k["pair"], k["vade"])] = (k["zaman"], k["durum"])
-    simdi = datetime.now()
-    alimda, bekleyen = [], []
+KALDIRACLAR = (1, 2, 3, 5, 10, 20, 100)
+_TUM_ONBELLEK: dict = {"zaman": 0.0, "sonuc": {}}
+_SON_CANLI_GRAFIK: list = []  # [(gösterilen ad, sembol, kripto mu, vade)]
+
+
+def kaldirac_blogu(fiyat: float, stop: float) -> list[str]:
+    """1x–100x: stop çalışırsa hesabın ne kadarı gider, likidasyon stoptan önce mi?"""
+    risk = (fiyat - stop) / fiyat
+    parca = []
+    for k in KALDIRACLAR:
+        likide = (1 / k - strateji.BAKIM_TEMINATI) if k > 1 else None
+        if likide is not None and likide <= risk:
+            parca.append(f"{k}x ☠️likide(−%{likide * 100:.1f}'de)")
+        else:
+            parca.append(f"{k}x −%{min(risk * k, 1) * 100:.0f}")
+    en_fazla = 0.02 / risk if risk > 0 else 0
+    sat = [f"⚖️ Kaldıraç → stopta HESABIN ne kadarı gider (stop fiyatın %{risk * 100:.1f} altında):",
+           "   " + " • ".join(parca[:4]), "   " + " • ".join(parca[4:])]
+    if en_fazla >= 1:
+        sat.append(f"   🛡 Hesabın en fazla %2'sini riske atmak için: en çok {en_fazla:.1f}x")
+    else:
+        sat.append(f"   🛡 Hesabın en fazla %2'si: kaldıraçsız, sermayenin %{en_fazla * 100:.0f}'i ile al")
+    return sat
+
+
+def tum_piyasa_tara(zorla: bool = False) -> dict[str, dict]:
+    """Tüm Binance coinleri + BIST/ABD/Almanya hisseleri (günlük kural). 3 saat önbellek."""
+    if not zorla and time.time() - _TUM_ONBELLEK["zaman"] < 3 * 3600 and _TUM_ONBELLEK["sonuc"]:
+        return _TUM_ONBELLEK["sonuc"]
+    sonuc = {}
+    for grup in ("kripto", "bist", "abd", "almanya"):
+        try:
+            sonuc[grup] = genis_tara(grup)
+        except Exception as e:
+            print(f"  tarama hatası {grup}: {type(e).__name__}")
+    _TUM_ONBELLEK.update(zaman=time.time(), sonuc=sonuc)
+    return sonuc
+
+
+def _test_notu(ad: str, grup: str) -> str:
+    if grup == "kripto":
+        return ("✅ test edilmiş coin" if coin_adi(ad) in TEST_EDILEN_COINLER
+                else "⚠️ bu coinde test yok (altcoin testi: 10/15 kârlı, düşüşler %55–100)")
+    return "ℹ️ hisse/endeks: kural düşüşü azaltır ama al-tutu geçemedi (risk göstergesi)"
+
+
+def _adaylar(son_sonuc: list[dict], tum: dict[str, dict] | None) -> list[dict]:
+    out, gorulen = [], set()
     for s_ in son_sonuc:
         if "hata" in s_ or tur(s_["pair"]) == "forex":
             continue
         for vade in ("uzun", "orta"):
             a = s_["vadeler"][vade]
-            ayar = strateji.KRIPTO_VADELER[vade]
-            f, sma = s_["fiyat"], a.get("sma200")
-            if a["durum"] == "LONG" and a.get("stop"):
-                z = son_degisim.get((s_["pair"], vade))
-                gun = (simdi - z[0]).days if z and z[1] == "LONG" else None
-                uzaklik = f / sma - 1 if sma else 0.0
-                alimda.append((gun if gun is not None else 999, uzaklik, s_["pair"], vade, a, ayar, f))
-            elif a["durum"] == "NAKİT" and sma:
-                giris = max(sma, a.get("bekle_zirve") or 0)
-                if giris > f:
-                    bekleyen.append((giris / f - 1, s_["pair"], vade, giris, a))
-    alimda.sort(key=lambda x: (x[0], x[1]))
-    bekleyen.sort(key=lambda x: x[0])
+            grup = "kripto" if kripto_mu(s_["pair"]) else "endeks"
+            out.append({"ad": s_["pair"], "vade": vade, "durum": a["durum"], "fiyat": s_["fiyat"], "stop": a.get("stop"),
+                        "sma": a.get("sma200"), "bekle_zirve": a.get("bekle_zirve"), "neden": a.get("neden", ""),
+                        "rsi": a.get("rsi"), "adx": a.get("adx"), "gun": a.get("gun"), "etiket": a["etiket"],
+                        "grup": grup, "listede": True, "sembol": s_["pair"], "kripto": None, "izlemede": False})
+            gorulen.add(coin_adi(s_["pair"]) if kripto_mu(s_["pair"]) else s_["pair"])
+    for grup, liste in (tum or {}).items():
+        for ad, v in liste.items():
+            if ad in gorulen:
+                continue
+            for vade in ("uzun", "orta"):
+                d = v.get(f"{vade}_d") or {}
+                out.append({"ad": ad, "vade": vade, "durum": v[vade], "fiyat": v["fiyat"], "stop": d.get("stop"),
+                            "sma": d.get("sma"), "bekle_zirve": d.get("bekle_zirve"), "neden": d.get("neden", ""),
+                            "rsi": d.get("rsi"), "adx": d.get("adx"), "gun": d.get("gun"), "etiket": "1g",
+                            "grup": grup, "listede": False, "sembol": v.get("sembol", ad), "kripto": v.get("kripto"),
+                            "izlemede": v.get("izlemede", False)})
+    return out
 
-    sat = [f"🎯 CANLI FIRSATLAR — {simdi:%d.%m %H:%M}", "Kuralların söylediği, fiyat seviyelerine çevrilmiş hali.", ""]
-    if alimda:
-        sat.append(f"🟢 KURAL ŞU AN ALIMDA ({len(alimda)}):")
-        for gun, uzaklik, p_, vade, a, ayar, f in alimda[:6]:
-            stop, sma = a["stop"], a.get("sma200")
-            risk = (f - stop) / f
-            fx = lambda x, p_=p_: fy(p_, x)
-            ne_zaman = f"AL sinyali {gun} gün önce geldi" if gun < 999 else "bir süredir alımda"
-            sat += ["", f"{'🆕 ' if gun <= 3 else ''}🟢 {p_} — {strateji.VADE_AD[vade]} ({a['etiket']}) • {ne_zaman}",
-                    f"📍 AL: şimdi ~{fx(f)}"]
-            if sma and uzaklik > ayar["stop"] * 0.6:
-                sat.append(f"   ⚠️ Fiyat ortalamanın %{uzaklik * 100:.0f} üstünde, geç kalınmış olabilir."
-                           f" Daha ucuz alım bölgesi: {fx(max(sma, stop))} – {fx(f)}")
-            elif sma:
-                sat.append(f"   ✅ Fiyat ortalamaya yakın (%{uzaklik * 100:.0f} üstünde), alım için makul bölge.")
-            sat += [f"🔴 SAT (zarar kes): {fx(stop)} altına inerse sat → −%{risk * 100:.1f}",
-                    f"💰 KÂR AL: sabit hedef yok, fiyat yükseldikçe stop da yükselir (zirve −%{ayar['stop'] * 100:.0f})."
-                    f" Örnek: fiyat {fx(f * 1.2)} olursa stop {fx(f * 1.2 * (1 - ayar['stop']))} olur.",
-                    f"   İsteğe bağlı ilk hedef (riskin 2 katı): {fx(f + 2 * (f - stop))} (+%{2 * risk * 100:.1f})"
-                    " — bu hedef test edilmedi."]
-            if a.get("neden"):
-                sat.append(f"📝 Neden: {a['neden']}")
-            if a.get("rsi") is not None and a.get("adx") is not None:
-                sat.append(f"📊 RSI {a['rsi']:.0f}" + (" (aşırı alım, geri çekilme olabilir)" if a["rsi"] > 70 else "")
-                           + f" • ADX {a['adx']:.0f}" + (" (güçlü trend)" if a["adx"] >= 25 else " (trend zayıf)"))
+
+def _firsat_blogu(x: dict) -> list[str]:
+    ad, f, stop, sma = x["ad"], x["fiyat"], x["stop"], x["sma"]
+    ayar = strateji.KRIPTO_VADELER[x["vade"]]
+    fx = lambda y: fy(ad, y) if x["listede"] else kasa.sayi(y)
+    risk = (f - stop) / f
+    gun = x.get("gun")
+    ne_zaman = (f"AL {gun} gün önce geldi" if gun is not None and gun < 400 else "uzun süredir alımda")
+    sat = [f"{'🆕 ' if gun is not None and gun <= 3 else ''}🟢 {ad}{' ⚠️riskli' if x['izlemede'] else ''} — "
+           f"{strateji.VADE_AD[x['vade']]} ({x['etiket']}) • {ne_zaman}"]
+    if sma:
+        uz = f / sma - 1
+        if uz > ayar["stop"] * 0.6:
+            sat.append(f"   ⚠️ Fiyat ortalamanın %{uz * 100:.0f} üstünde: geç kalınmış olabilir, "
+                       f"daha ucuz bölge {fx(max(sma, stop))} – {fx(f)}")
+        else:
+            sat.append(f"   ✅ Fiyat ortalamaya yakın (%{uz * 100:.0f} üstünde): alım için makul bölge")
+    sat += ["✅ LONG TALİMATI",
+            f"  1️⃣ AL (long aç): ~{fx(f)}",
+            f"  2️⃣ STOP koy: {fx(stop)} (−%{risk * 100:.1f}) → buraya inerse SAT, zarar kes",
+            f"  3️⃣ Stopu her gün yukarı taşı (zirve −%{ayar['stop'] * 100:.0f}). Örn. fiyat {fx(f * 1.2)} olursa stop {fx(f * 1.2 * (1 - ayar['stop']))}",
+            f"  4️⃣ 🔴 SAT sinyali gelince kapat" + ("" if x["listede"] else " (bildirim için 👁 İzle'ye bas)"),
+            f"  🎯 İsteğe bağlı ilk kâr al (2R): {fx(f + 2 * (f - stop))} (+%{2 * risk * 100:.1f}) — test edilmedi"]
+    sat += kaldirac_blogu(f, stop)
+    bilgi = []
+    if x.get("neden"):
+        bilgi.append(x["neden"])
+    if x.get("rsi") is not None:
+        bilgi.append(f"RSI {x['rsi']:.0f}" + (" aşırı alım" if x["rsi"] > 70 else ""))
+    if x.get("adx") is not None:
+        bilgi.append(f"ADX {x['adx']:.0f}" + (" güçlü trend" if x["adx"] >= 25 else " zayıf trend"))
+    sat.append("📝 " + " • ".join(bilgi))
+    sat.append("   " + _test_notu(ad, x["grup"]))
+    return sat
+
+
+def canli_firsat_mesaji(son_sonuc: list[dict], tum: dict[str, dict] | None = None) -> tuple[str, dict | None]:
+    """Kuralın şu an AL dediği semboller: net LONG talimatı, stop, kaldıraç tablosu.
+    Alımda olmayanlar için AL gelecek seviye. tum verilirse tüm coin/hisse taraması da eklenir."""
+    global _SON_CANLI_GRAFIK
+    simdi = datetime.now()
+    adaylar = _adaylar(son_sonuc, tum)
+    alimda = [x for x in adaylar if x["durum"] == "LONG" and x["stop"] and x["fiyat"] > x["stop"]]
+    # Aynı sembolün iki vadesi alımdaysa daha sık işlem yapan orta vadeyi değil, uzun vadeyi (ana sinyal) öne al
+    alimda.sort(key=lambda x: ((x["gun"] if x["gun"] is not None else 999) > 5, not x["listede"],
+                               x["vade"] != "uzun", x["gun"] if x["gun"] is not None else 999))
+    bekleyen = []
+    for x in adaylar:
+        if x["durum"] == "NAKİT" and x["sma"]:
+            giris = max(x["sma"], x["bekle_zirve"] or 0)
+            if giris > x["fiyat"]:
+                bekleyen.append((giris / x["fiyat"] - 1, x, giris))
+    bekleyen.sort(key=lambda t: t[0])
+    kapsam = (f"ana liste + {sum(len(v) for v in tum.values())} coin/hisse" if tum else "ana liste")
+    sat = [f"🎯 CANLI FIRSATLAR — {simdi:%d.%m %H:%M} ({kapsam})",
+           "Kurala göre: nereden AL, nerede SAT (stop), kaldıraçla ne riske girersin.", ""]
+    gosterilen = alimda[:8] if tum else alimda[:6]
+    if gosterilen:
+        sat.append(f"🟢 KURAL ŞU AN ALIMDA: {len(alimda)} fırsat" + (f" (ilk {len(gosterilen)} ayrıntılı)" if len(alimda) > len(gosterilen) else ""))
+        for x in gosterilen:
+            sat += [""] + _firsat_blogu(x)
+        kalan = alimda[len(gosterilen):]
+        if kalan:
+            sat += ["", "Diğer alımdakiler: " + ", ".join(f"{x['ad']}({x['vade'][0]})" for x in kalan[:40])]
     else:
         sat.append("🟡 Şu an kuralın AL dediği sembol yok. Beklemek de bir karardır.")
-
     if bekleyen:
-        sat += ["", "🟡 YAKINDA AL GELEBİLECEKLER (fiyat bu seviyenin üstünde kapanırsa):"]
-        for uzak, p_, vade, giris, a in bekleyen[:6]:
-            mum = "günlük" if a["etiket"] in ("1g", "1d") else a["etiket"]
-            sat.append(f"• {p_} {strateji.VADE_AD[vade].lower()}: {fy(p_, giris)} üstünde {mum} kapanış → AL"
-                       f" (şu an %{uzak * 100:.1f} uzakta)")
-
+        sat += ["", "🟡 YAKINDA AL GELEBİLECEKLER (bu seviyenin üstünde günlük kapanış → AL):"]
+        for uzak, x, giris in bekleyen[:8]:
+            fx = fy(x["ad"], giris) if x["listede"] else kasa.sayi(giris)
+            sat.append(f"• {x['ad']} {strateji.VADE_AD[x['vade']].lower()}: {fx} (%{uzak * 100:.1f} uzakta)")
     sat += ["", "ℹ️ NASIL OKUNUR",
-            "📍 AL: kuralın alım fiyatı • 🔴 SAT: fiyat bu seviyenin altına inerse zararı kes.",
-            "💰 Kâr al: kural trend bitene kadar tutar; stop yukarı taşınarak kâr korunur.",
-            "Uzun vade = ana sinyal • orta vade = daha sık işlem. Kripto testinde ikisi de tüm dönemlerde kârlı;",
-            "ama işlemlerin çoğu küçük zararla kapanır, kazancı birkaç büyük trend getirir.",
-            "Bot fiyat öngöremez, işlem açmaz; yatırım tavsiyesi değildir."]
-    dugme = None
-    if alimda:
-        secenek = []
-        for x in alimda[:4]:
-            d_ = (f"⚡ {x[2]} planı", f"/plan {x[2]}")
-            if d_ not in secenek:
-                secenek += [d_, (f"🔍 {x[2]} detay", f"/detay {x[2]}")]
-        dugme = satir_dugmeler(secenek, 2)
-    return "\n".join(sat), dugme
+            "🟢 AL = long aç • 🔴 SAT = stop seviyesi, altına inerse kapat • 💰 kâr: stop yükseldikçe korunur",
+            "☠️ likide = stop çalışmadan hesap sıfırlanır. Testlerde 5x ve üstü coinlerde hesabı sıfırladı;",
+            "10x+ her coin/dönemde likide oldu. 20x/100x bu kuralla uyumlu değil.",
+            "Uzun vade ana sinyal • kripto testinde orta ve uzun vade tüm dönemlerde kârlıydı, ama işlemlerin",
+            "çoğu küçük zararla kapanır; kazancı birkaç büyük trend getirir. Bot işlem açmaz; tavsiye değildir."]
+    _SON_CANLI_GRAFIK = [(x["ad"], x["sembol"], x["kripto"], x["vade"]) for x in gosterilen[:2]] or \
+                        [(x["ad"], x["sembol"], x["kripto"], x["vade"]) for _, x, _ in bekleyen[:1]]
+    secenek = []
+    for x in gosterilen[:4]:
+        tam = x["ad"] if x["listede"] or x["kripto"] else x["sembol"]  # BAS → BAS.DE, TAVHL → TAVHL.IS
+        secenek.append((f"📈 {x['ad']} grafik", f"/grafik {tam} {x['vade']}"))
+        secenek.append((f"👁 {x['ad']} izle", f"/izle {tam}") if not x["listede"] else (f"⚡ {x['ad']} planı", f"/plan {x['ad']}"))
+    if not tum:
+        secenek.append(("🌐 Tüm coin + hisseleri tara", "/canli tum"))
+    return "\n".join(sat), (satir_dugmeler(secenek, 2) if secenek else None)
+
+
+def grafik_gonder(tg, ad: str, vade: str = "uzun", sembol: str | None = None, kripto: bool | None = None) -> bool:
+    """Kural grafiği (mum + ortalama + geçmiş AL/SAT + seviyeler) gönderir."""
+    try:
+        if kripto is None:
+            m = mumlar_al(ad)[0]["1d"]
+        elif kripto:
+            m = kapanmis(kaynaklar.binance_mumlar(sembol or ad, "1d"), "1d")
+        else:
+            m = kapanmis(yahoo(sembol or ad, "1d", "2y"), "1d")
+    except Exception as e:
+        tg.gonder(f"❗ {ad}: grafik verisi alınamadı ({type(e).__name__}).")
+        return False
+    ayar = strateji.KRIPTO_VADELER[vade]
+    baslik = f"{ad} — {strateji.VADE_AD[vade]} (günlük) • kural: SMA{ayar['sma_n']} + %{ayar['stop'] * 100:.0f} iz süren stop"
+    r = grafik.kural_grafigi(m, baslik, ayar["stop"], ayar["sma_n"], gun=150)
+    url = grafik.url_olustur(r["ayar"])
+    sv = r["seviye"]
+    f = lambda y: kasa.sayi(y)
+    if sv["durum"] == "LONG":
+        alt = f"🟢 {ad} ALIMDA • AL ~{f(sv['fiyat'])} • 🔴 STOP {f(sv['stop'])} • 🎯 2R {f(sv['hedef'])}"
+    else:
+        alt = f"🟡 {ad} BEKLE • fiyat {f(sv['fiyat'])} • AL için {f(sv.get('giris') or 0)} üstünde günlük kapanış"
+    alt += "\n▲ yeşil = kuralın geçmiş AL sinyalleri • ▼ kırmızı = SAT sinyalleri"
+    if not url or not tg.foto_gonder(url, alt):
+        tg.gonder(alt + "\n(grafik şu an çizilemedi)")
+        return False
+    return True
 
 
 # ================================================================ net sinyal, karne, rapor, otomatik yorum
@@ -1609,15 +1732,70 @@ HABER_BASLIK = {"global": "🌍 Global piyasa haberleri", "turkiye": "🇹🇷 T
                 "siyaset": "🏛 ABD siyasetçi hisse işlemleri (haberler, son 14 gün)"}
 
 
+HABER_GRUPLARI = {
+    "investing": ("📊 Investing.com (Türkçe)", ["inv_tr_ekonomi", "inv_tr_doviz", "inv_tr_kripto", "inv_tr_borsa"]),
+    "kripto": ("₿ Kripto (Investing, CoinDesk, Cointelegraph)", ["inv_tr_kripto", "inv_kripto", "coindesk", "cointelegraph"]),
+    "forex": ("💱 Döviz / forex (Investing)", ["inv_tr_doviz", "inv_forex"]),
+    "abd": ("🇺🇸 ABD piyasaları (CNBC, Investing)", ["cnbc", "inv_ekonomi", "inv_borsa"]),
+    "turkiye": ("🇹🇷 Türkiye (AA Ekonomi, Investing TR)", ["aa_ekonomi", "inv_tr_ekonomi", "inv_tr_borsa"]),
+}
+HABER_SN = 20 * 60  # haber nabzı sıklığı
+TUM_AKISLAR = list(kaynaklar.RSS_AKISLARI)
+
+
+def rss_haber_metni(grup: str, adet: int = 6, link: bool = False) -> str:
+    baslik, kodlar = HABER_GRUPLARI[grup]
+    liste = kaynaklar.coklu_haber(kodlar, adet, saat=48)
+    if not liste:
+        return f"{baslik}\nHaber alınamadı."
+    sat = [baslik]
+    for h in liste:
+        z = h["zaman"].astimezone().strftime("%d.%m %H:%M") if h["zaman"] else ""
+        sat.append(f"{'⚡' if kaynaklar.onemli_mi(h['baslik']) else '•'} {h['baslik']} ({h['kaynak']}, {z})")
+        if link and h["link"]:
+            sat.append(f"  {h['link']}")
+    return "\n".join(sat)
+
+
+def haber_nabzi(tg) -> None:
+    """Önemli başlıkları (Fed, faiz, enflasyon, SEC, ETF, hack, savaş...) yeni çıktıkça gönderir."""
+    d_ = durum_oku()
+    if not d_.get("_haber_nabzi", True) or not 8 <= datetime.now().hour <= 23:
+        return
+    gorulen = d_.get("_haber_gorulen", [])
+    ilk = not gorulen
+    yeni = []
+    for h in kaynaklar.coklu_haber(TUM_AKISLAR, 80, saat=3):
+        anahtar = h["baslik"].lower()[:70]
+        if anahtar in gorulen or not kaynaklar.onemli_mi(h["baslik"]):
+            continue
+        gorulen.append(anahtar)
+        yeni.append(h)
+    d_ = durum_oku()
+    d_["_haber_gorulen"] = gorulen[-400:]
+    durum_yaz(d_)
+    if ilk or not yeni:  # ilk çalıştırmada eski haberleri yığma
+        return
+    sat = ["⚡ ÖNEMLİ HABER"]
+    for h in yeni[:5]:
+        z = h["zaman"].astimezone().strftime("%H:%M") if h["zaman"] else ""
+        sat += [f"• {h['baslik']} ({h['kaynak']} {z})", f"  {h['link']}"]
+    if len(yeni) > 5:
+        sat.append(f"(+{len(yeni) - 5} haber daha: /haber)")
+    sat.append("Kapatmak için: /habernabzi kapat")
+    tg.gonder("\n".join(sat))
+
+
 def haber_mesaji(konu: str = "") -> str:
     konu = (konu or "").strip().lower().replace("ü", "u").replace("ı", "i")
     try:
+        if konu in HABER_GRUPLARI:
+            return rss_haber_metni(konu, 10, link=True)
         if konu:
             return kaynaklar.haber_metni(kaynaklar.konu_haberleri(konu, 8), HABER_BASLIK.get(konu, f"📰 {konu}"))
-        parcalar = []
-        for k in ("global", "turkiye", "kripto"):
-            parcalar.append(kaynaklar.haber_metni(kaynaklar.konu_haberleri(k, 4), HABER_BASLIK[k]))
-        return "\n\n".join(parcalar) + "\n\nKonu seçmek için: /haber global | turkiye | kripto | forex | siyaset | bitcoin ..."
+        parcalar = [rss_haber_metni(g_, 4) for g_ in ("investing", "kripto", "abd", "turkiye")]
+        return ("\n\n".join(parcalar) + "\n\n⚡ = piyasayı oynatabilecek haber\n"
+                "Konu: /haber investing | kripto | forex | abd | turkiye | siyaset | bitcoin ...")
     except Exception as e:
         return f"❗ Haberler alınamadı: {type(e).__name__}"
 
@@ -1653,15 +1831,15 @@ BUTON_KOMUT = {
     "🔎 Tara": "/tara", "📰 Haber": "/haber", "🏛 Siyaset": "/siyaset", "🤖 Yapay zekâ": "/yz",
     "🌍 Piyasa özeti": "/piyasa", "📋 Karne": "/karne", "🗓 Rapor": "/rapor", "💼 Kasa": "/kasa",
     "⏰ Alarmlar": "/alarmlar", "🩺 Sağlık": "/saglik", "☰ Diğer": "/menu",
-    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🎯 Canlı fırsat": "/canli", "🧠 Uzman analizi": "/uzman",
+    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🎯 Canlı fırsat": "/canli", "📈 Grafik": "/grafik", "🌐 Tüm piyasa": "/canli tum", "🧠 Uzman analizi": "/uzman",
 }
 ANA_KLAVYE = {"keyboard": [["🎯 Canlı fırsat", "🧠 Uzman analizi", "⚡ İşlem planı"], ["🔥 Fırsatlar", "🚦 Sinyaller", "📊 Durum", "🔍 Detay"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
                            ["🤖 Yapay zekâ", "🌍 Piyasa özeti", "📋 Karne"], ["🗓 Rapor", "💼 Kasa", "⏰ Alarmlar"],
-                           ["🩺 Sağlık", "☰ Diğer"]],
+                           ["🌐 Tüm piyasa", "📈 Grafik", "🩺 Sağlık", "☰ Diğer"]],
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("canli", "Canlı fırsat: nereden al, nereden sat"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("menu", "Ana menü ve düğmeler"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
     ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
     ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
@@ -2045,7 +2223,9 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/uzmankarne — takip edilen senaryoların sonucu (saatte bir kontrol, otomatik alarm)\n"
           "/plan ETH 5000 20 100 50 — işlem planı: giriş, kâr al, stop, likidasyon,\n"
           "   grafik ve geçmiş isabet (pozisyon $, kaldıraç, hedef kâr $, en fazla zarar $)\n"
-          "/canli — canlı fırsat: nereden al, nereden sat (stop), kâr alma\n"
+          "/canli — canlı fırsat: AL, STOP, kaldıraç 1x–100x • /canli tum — tüm coin ve hisseler\n"
+          "/grafik ETH — kural grafiği (mum, ortalama, geçmiş AL/SAT, stop)\n"
+          "/habernabzi — önemli haber bildirimleri (Investing.com, CoinDesk, CNBC...)\n"
           "/firsat — günün en çok yükselen/düşen coinleri\n"
           "/sinyal — net AL / BEKLE tablosu\n"
           "/karne — sinyal karnesi (canlı + geçmiş)\n"
@@ -2211,10 +2391,43 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
                 tg.foto_gonder(url, metin.split("\n")[0])
             tg.gonder(metin, dugme)
     elif ad in ("/canli", "/canlı", "/canlifirsat"):
+        tum = None
+        if arg.lower().startswith(("tum", "tüm", "hepsi")):
+            if time.time() - _TUM_ONBELLEK["zaman"] >= 3 * 3600:
+                tg.gonder("⏳ Tüm Binance coinleri ve BIST/ABD/Almanya hisseleri taranıyor (1–3 dakika)...")
+            tum = tum_piyasa_tara()
         if not son_sonuc:
             son_sonuc = hepsini_analiz_et(pairs)
-        metin, dugme = canli_firsat_mesaji(son_sonuc)
+        metin, dugme = canli_firsat_mesaji(son_sonuc, tum)
         tg.gonder(metin, dugme)
+        for ad_, sembol_, kripto_, vade_ in _SON_CANLI_GRAFIK:
+            grafik_gonder(tg, ad_, vade_, sembol_, kripto_)
+    elif ad in ("/grafik", "/chart"):
+        parca = arg.split()
+        if not parca:
+            tg.gonder("📈 Hangi sembolün grafiği? (ya da yaz: /grafik ETH orta)", sembol_dugmeleri("/grafik", pairs))
+        else:
+            sembol_ = parca[0].upper().replace("/", "")
+            vade_ = parca[1].lower() if len(parca) > 1 and parca[1].lower() in ("orta", "uzun") else "uzun"
+            if tur(sembol_) == "forex":
+                tg.gonder("Grafik kripto/borsa kuralı için. Forexte kanıtlanmış avantaj yok; /uzman EURUSD dene.")
+            else:
+                grafik_gonder(tg, sembol_, vade_)
+                diger = "orta" if vade_ == "uzun" else "uzun"
+                tg.gonder("Diğer seçenekler:", satir_dugmeler([(f"📈 {strateji.VADE_AD[diger]}", f"/grafik {sembol_} {diger}"),
+                                                              (f"⚡ {sembol_} planı", f"/plan {sembol_}"),
+                                                              (f"🔍 {sembol_} detay", f"/detay {sembol_}")], 3))
+    elif ad in ("/habernabzi", "/habernabzı"):
+        d_ = durum_oku()
+        if arg.lower().startswith("kapat"):
+            d_["_haber_nabzi"] = False
+        elif arg.lower().startswith("ac") or arg.lower().startswith("aç"):
+            d_["_haber_nabzi"] = True
+        durum_yaz(d_)
+        acik = d_.get("_haber_nabzi", True)
+        tg.gonder(f"⚡ Haber nabzı {'AÇIK' if acik else 'KAPALI'}: Investing.com, CoinDesk, Cointelegraph, CNBC, "
+                  f"MarketWatch ve AA'dan önemli haberler ({HABER_SN // 60} dakikada bir, 08–24 arası).",
+                  satir_dugmeler([("🔕 Kapat", "/habernabzi kapat") if acik else ("🔔 Aç", "/habernabzi ac")], 1))
     elif ad in ("/firsat", "/fırsat"):
         metin, dugme = firsat_mesaji()
         tg.gonder(metin, dugme)
@@ -2325,7 +2538,7 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     son_sonuc = kontrol(aktif_pairs(pairs), tg)
     tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {yz_adi()}.\n\n"
               + durum_tablosu(son_sonuc) + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
-    son_kontrol = son_alarm = time.time()
+    son_kontrol = son_alarm = son_haber = time.time()
     son_uzman = time.time() - UZMAN_SN + 300  # ilk uzman kontrolü açılıştan 5 dk sonra
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
     while True:
@@ -2335,6 +2548,12 @@ def calis(pairs: list[str], tg: Telegram) -> None:
             if time.time() - son_kontrol >= KONTROL_SN:
                 son_sonuc = kontrol(aktif_pairs(pairs), tg)
                 son_kontrol = time.time()
+            if time.time() - son_haber >= HABER_SN:
+                try:
+                    haber_nabzi(tg)
+                except Exception as e:
+                    print(f"  haber nabzı hatası: {type(e).__name__}")
+                son_haber = time.time()
             if time.time() - son_alarm >= ALARM_SN:
                 alarmlari_kontrol(tg)
                 son_alarm = time.time()

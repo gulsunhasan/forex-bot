@@ -141,3 +141,98 @@ def haber_metni(liste: list[dict], baslik: str, link: bool = False) -> str:
         if link:
             sat.append(f"  {h['link']}")
     return "\n".join(sat)
+
+
+# ================================================================ haber akışları (resmi RSS yayınları)
+# Sitelerin kendi RSS akışları: otomatik okunmak için yayınlanır, anahtar gerekmez.
+RSS_AKISLARI = {
+    # kod: (görünen ad, url, konu)
+    "inv_tr": ("Investing.com TR", "https://tr.investing.com/rss/news.rss", "genel"),
+    "inv_tr_kripto": ("Investing.com TR", "https://tr.investing.com/rss/news_301.rss", "kripto"),
+    "inv_tr_doviz": ("Investing.com TR", "https://tr.investing.com/rss/news_1.rss", "forex"),
+    "inv_tr_borsa": ("Investing.com TR", "https://tr.investing.com/rss/news_25.rss", "borsa"),
+    "inv_tr_ekonomi": ("Investing.com TR", "https://tr.investing.com/rss/news_14.rss", "ekonomi"),
+    "inv_kripto": ("Investing.com", "https://www.investing.com/rss/news_301.rss", "kripto"),
+    "inv_forex": ("Investing.com", "https://www.investing.com/rss/news_1.rss", "forex"),
+    "inv_borsa": ("Investing.com", "https://www.investing.com/rss/news_25.rss", "borsa"),
+    "inv_ekonomi": ("Investing.com", "https://www.investing.com/rss/news_14.rss", "ekonomi"),
+    "coindesk": ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/", "kripto"),
+    "cointelegraph": ("Cointelegraph", "https://cointelegraph.com/rss", "kripto"),
+    "cnbc": ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html", "abd"),
+    "marketwatch": ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories", "abd"),
+    "aa_ekonomi": ("AA Ekonomi", "https://www.aa.com.tr/tr/rss/default?cat=ekonomi", "turkiye"),
+}
+
+# Piyasayı sert hareket ettirebilecek konular (haber nabzı bunları öne çıkarır)
+ONEMLI_KELIMELER = (
+    "fed", "faiz", "rate hike", "rate cut", "interest rate", "powell", "fomc", "enflasyon", "inflation", "cpi",
+    "payroll", "tarım dışı", "istihdam", "jobs report", "gdp", "gsyh", "büyüme verisi", "recession", "resesyon",
+    "merkez bankası", "tcmb", "ecb", "boj", "sec", "etf", "hack", "exploit", "iflas", "bankrupt",
+    "liquidat", "likidasyon", "tarife", "tariff", "savaş", "war", "sanction", "yaptırım", "crash", "çöküş",
+    "rekor", "record high", "all-time high", "halving", "blackrock", "stablecoin", "regulation", "düzenleme",
+)
+
+
+def _rss_zaman(metin: str):
+    metin = (metin or "").strip()
+    if not metin:
+        return None
+    try:
+        return parsedate_to_datetime(metin)
+    except (TypeError, ValueError):
+        pass
+    try:  # Investing.com biçimi: 2026-12-01 20:04:58 (UTC)
+        return datetime.strptime(metin[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def rss_haberler(kod: str, adet: int = 10) -> list[dict]:
+    """Bir RSS akışından [{"baslik","kaynak","link","zaman","konu"}], yeniden eskiye."""
+    ad, url, konu = RSS_AKISLARI[kod]
+    kok = ET.fromstring(_get(url, timeout=15))
+    out = []
+    for item in kok.iter("item"):
+        baslik = " ".join((item.findtext("title") or "").split())
+        if not baslik:
+            continue
+        out.append({"baslik": baslik, "kaynak": ad, "link": (item.findtext("link") or "").strip(),
+                    "zaman": _rss_zaman(item.findtext("pubDate") or ""), "konu": konu})
+    out.sort(key=lambda x: x["zaman"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    return out[:adet]
+
+
+def coklu_haber(kodlar: list[str], adet: int = 10, saat: int | None = None) -> list[dict]:
+    """Birden çok akışı paralel okur, aynı başlıkları eler, yeniden eskiye sıralar."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def oku(k):
+        try:
+            return rss_haberler(k, 25)
+        except Exception:
+            return []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        tum = [h for lst in ex.map(oku, kodlar) for h in lst]
+    sinir = datetime.now(timezone.utc).timestamp() - saat * 3600 if saat else None
+    out, gorulen = [], set()
+    for h in sorted(tum, key=lambda x: x["zaman"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True):
+        anahtar = h["baslik"].lower()[:70]
+        if anahtar in gorulen or (sinir and h["zaman"] and h["zaman"].timestamp() < sinir):
+            continue
+        gorulen.add(anahtar)
+        out.append(h)
+    return out[:adet]
+
+
+_ONEMLI_RE = None
+
+
+def onemli_mi(baslik: str) -> bool:
+    """Kelime başında eşleşir ("sec" → "SEC onayı" evet, "second" hayır; "liquidat" → "liquidations")."""
+    global _ONEMLI_RE
+    if _ONEMLI_RE is None:
+        import re
+        kisa = {"fed", "sec", "etf", "war", "cpi", "gdp", "ecb", "boj", "hack"}  # tam kelime olmalı
+        parca = [rf"\b{re.escape(k)}\b" if k in kisa else rf"\b{re.escape(k)}" for k in ONEMLI_KELIMELER]
+        _ONEMLI_RE = re.compile("|".join(parca), re.IGNORECASE)
+    return bool(_ONEMLI_RE.search(baslik))
