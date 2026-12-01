@@ -66,6 +66,7 @@ Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber,
 | `/kasa`, `/islemler`, `/islemsil NO` | pozisyonlar, açık/gerçekleşen kâr-zarar, botun sinyaliyle uyum |
 | `/alarm BTC 65000`, `/alarmlar`, `/alarmsil NO` | fiyat alarmı (2 dakikada bir kontrol) |
 | `/yedek` | işlemler, alarmlar ve durum dosya olarak Telegram'a gelir (pazar günleri otomatik). Geri yüklemek için dosyayı açıklamaya `/geriyukle` yazıp bota gönder |
+| `/binance` | Binance pozisyonların **salt okunur**: K/Z, likidasyon, kuralın stopu. Bağlamak için `/anahtar binance` (sadece *Enable Reading* izinli anahtar; bot emir vermez). `/binance sil` bağlantıyı kaldırır |
 | `/saglik` | çalışma süresi, son kontrol, veri kaynakları, hatalar, Telegram, disk, pil (Termux:API varsa) |
 | `/vade`, `/kapat kisa`, `/ac kisa` | vade bildirimlerini aç/kapat |
 | `/guncelle` | GitHub'dan günceller, yeni kod açılmazsa eski sürüme döner, botu yeniden başlatır |

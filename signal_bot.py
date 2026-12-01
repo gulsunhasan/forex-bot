@@ -45,6 +45,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # strateji.py / gostergeler.py her durumda bulunsun
+import binance_hesap  # noqa: E402
 import evren  # noqa: E402
 import gecmis  # noqa: E402
 import piyasa_arastirma  # noqa: E402
@@ -61,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "9.3"
+SURUM = "9.4"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -1723,27 +1724,38 @@ ANAHTAR_DEGISKEN = {"grok": "XAI_API_KEY", "gemini": "GEMINI_API_KEY", "claude":
 BEKLEYEN_ANAHTAR: dict = {}  # {"saglayici": ..., "zaman": ...} — sıradaki düz mesaj anahtar kabul edilir
 
 
-def anahtar_kaydet(saglayici: str, anahtar: str) -> None:
-    """~/.forexbot.env içine yazar (eski satırı değiştirir) ve çalışan bota hemen yükler."""
-    degisken = ANAHTAR_DEGISKEN[saglayici]
+def env_yaz(degerler: dict[str, str | None]) -> None:
+    """~/.forexbot.env içine yazar (eski satırı değiştirir; None = siler) ve çalışan bota hemen yükler."""
     try:
         satirlar = ENV_DOSYASI.read_text().splitlines()
     except FileNotFoundError:
         satirlar = []
-    satirlar = [x for x in satirlar if not x.strip().startswith(f"export {degisken}=")]
-    satirlar.append(f'export {degisken}="{anahtar}"')
+    satirlar = [x for x in satirlar if not any(x.strip().startswith(f"export {d}=") for d in degerler)]
+    for degisken, deger in degerler.items():
+        if deger is None:
+            os.environ.pop(degisken, None)
+        else:
+            satirlar.append(f'export {degisken}="{deger}"')
+            os.environ[degisken] = deger
     ENV_DOSYASI.write_text("\n".join(satirlar) + "\n")
     os.chmod(ENV_DOSYASI, 0o600)
-    os.environ[degisken] = anahtar
+
+
+def anahtar_kaydet(saglayici: str, anahtar: str) -> None:
+    env_yaz({ANAHTAR_DEGISKEN[saglayici]: anahtar})
 
 
 def anahtar_metni_isle(tg: Telegram, metin: str, message_id: str) -> None:
     import re
     sag = BEKLEYEN_ANAHTAR.pop("saglayici", None)
     if not sag or time.time() - BEKLEYEN_ANAHTAR.pop("zaman", 0) > 600:
+        BEKLEYEN_ANAHTAR.clear()
         return  # beklenen bir anahtar yoksa düz mesajları yok say
     silindi = tg.mesaj_sil(message_id)  # anahtar sohbette kalmasın
     anahtar = metin.strip().strip('"').strip("'")
+    if sag == "binance":
+        binance_anahtar_isle(tg, anahtar, silindi)
+        return
     if not re.fullmatch(r"[A-Za-z0-9_\-\.]{20,300}", anahtar):
         tg.gonder("❗ Bu bir API anahtarına benzemiyor (boşluk veya özel karakter var). "
                   "Tekrar denemek için: /anahtar")
@@ -1763,6 +1775,8 @@ def anahtar_metni_isle(tg: Telegram, metin: str, message_id: str) -> None:
 
 def anahtar_menusu(arg: str) -> tuple[str, dict | None]:
     sec = arg.split()[0].lower() if arg else ""
+    if sec == "binance":
+        return binance_baglan_menusu()
     if sec in ANAHTAR_DEGISKEN:
         BEKLEYEN_ANAHTAR.update(saglayici=sec, zaman=time.time())
         nereden = {"grok": "console.x.ai → API Keys", "gemini": "aistudio.google.com/apikey → Create API key (ücretsiz)",
@@ -1774,9 +1788,10 @@ def anahtar_menusu(arg: str) -> tuple[str, dict | None]:
     sat = ["🔑 Hangi yapay zekânın anahtarını ekleyeceksin?", ""]
     for k in ("grok", "gemini", "claude"):
         sat.append(f"{'✅' if k in mevcut else '➕'} {yz.AD[k]}")
+    sat.append(f"{'✅' if binance_hesap.bagli_mi() else '➕'} Binance (salt okunur, pozisyonları okur)")
     sat.append("\nAnahtar yalnızca tablette ~/.forexbot.env dosyasına yazılır, GitHub'a gitmez.")
     return ("\n".join(sat), satir_dugmeler([("Grok", "/anahtar grok"), ("Gemini 🆓", "/anahtar gemini"),
-                                            ("Claude", "/anahtar claude")], 3))
+                                            ("Claude", "/anahtar claude"), ("🔗 Binance", "/anahtar binance")], 3))
 
 
 def yz_yanit(soru: str, son_sonuc: list[dict]) -> str:
@@ -1870,25 +1885,60 @@ def _acik_longlar() -> dict[str, dict]:
     return {k: v for k, v in poz.items() if v["miktar"] > 0}
 
 
+KAYNAK_AD = {"kasa": "", "binance-vadeli": " (Binance vadeli)", "binance-spot": " (Binance spot)"}
+SPOT_KUCUK = 10.0             # bundan küçük ($) spot bakiyeler stop listesinde gösterilmez
+_ANALIZ_ONBELLEK: dict = {}   # sembol -> (zaman, analiz | None)
+
+
+def _analiz_onbellekli(sembol: str, harita: dict) -> dict | None:
+    """son_sonuc'ta yoksa analiz eder; başarılıyı 5 dk, başarısızı 6 saat saklar."""
+    if sembol in harita:
+        return harita[sembol]
+    z, a = _ANALIZ_ONBELLEK.get(sembol, (0, None))
+    if time.time() - z < (300 if a else 6 * 3600):
+        return a
+    try:
+        a = analiz(sembol)
+        if "vadeler" not in a:
+            a = None
+    except Exception:
+        a = None
+    _ANALIZ_ONBELLEK[sembol] = (time.time(), a)
+    return a
+
+
+def _izlenen_longlar() -> list[dict]:
+    """Kasa kayıtlı LONG'lar + (bağlıysa) Binance'teki gerçek LONG'lar."""
+    out = [{"sembol": s, **p, "kaynak": "kasa"} for s, p in _acik_longlar().items()]
+    if binance_hesap.bagli_mi():
+        try:
+            out += binance_hesap.long_pozisyonlar()
+        except Exception as e:
+            print(f"  binance okuma hatası: {type(e).__name__}")
+    return out
+
+
 def stop_durumlari(son_sonuc: list[dict]) -> list[dict]:
-    """Kasadaki açık LONG işlemler için kuralın güncel stopları ve uyarı seviyesi."""
-    longlar = _acik_longlar()
+    """Kasadaki ve Binance'teki açık LONG'lar için kuralın güncel stopları ve uyarı seviyesi."""
+    longlar = _izlenen_longlar()
     if not longlar:
         return []
     harita = {s_["pair"]: s_ for s_ in son_sonuc if "hata" not in s_}
     out = []
-    for sembol, p in longlar.items():
-        a = harita.get(sembol)
+    for p in longlar:
+        sembol, kaynak = p["sembol"], p["kaynak"]
+        anahtar = sembol if kaynak == "kasa" else f"{sembol}|{kaynak}"
+        a = _analiz_onbellekli(sembol, harita)
         if a is None:
-            try:
-                a = analiz(sembol)
-            except Exception:
-                out.append({"sembol": sembol, "hata": True, **p})
-                continue
+            if kaynak != "binance-spot":  # spotta analiz edilemeyen küçük/garip varlıkları sessizce atla
+                out.append({"hata": True, "anahtar": anahtar, **p})
+            continue
         if tur(sembol) == "forex":
             continue
         u, o = a["vadeler"]["uzun"], a["vadeler"]["orta"]
-        f = a["fiyat"]
+        f = p.get("mark") or a["fiyat"]  # vadelide Binance'in işaret fiyatı daha taze
+        if kaynak == "binance-spot" and f * p["miktar"] < SPOT_KUCUK:
+            continue
         stoplar = [x["stop"] for x in (u, o) if x["durum"] == "LONG" and x.get("stop")]
         aktif_stop = max(stoplar) if stoplar else None
         seviye = "tamam"
@@ -1898,28 +1948,40 @@ def stop_durumlari(son_sonuc: list[dict]) -> list[dict]:
             seviye = "altinda"
         elif aktif_stop and (f - aktif_stop) / f <= STOP_YAKIN:
             seviye = "yakin"
-        liq = strateji.likidasyon_fiyati(p["ort"], p.get("kaldirac", 1.0)) if p.get("kaldirac", 1.0) > 1 else None
-        out.append({"sembol": sembol, "fiyat": f, "ort": p["ort"], "miktar": p["miktar"], "kaldirac": p.get("kaldirac", 1.0),
-                    "uzun": u, "orta": o, "stop": aktif_stop, "seviye": seviye, "liq": liq})
+        k = p.get("kaldirac") or 1.0
+        liq = p.get("liq") or (strateji.likidasyon_fiyati(p["ort"], k) if k > 1 and p.get("ort") else None)
+        out.append({"sembol": sembol, "fiyat": f, "ort": p.get("ort"), "miktar": p["miktar"], "kaldirac": k,
+                    "uzun": u, "orta": o, "stop": aktif_stop, "seviye": seviye, "liq": liq,
+                    "kaynak": kaynak, "kz": p.get("kz"), "anahtar": anahtar})
     return out
 
 
 def stop_mesaji(son_sonuc: list[dict]) -> str:
     durumlar = stop_durumlari(son_sonuc)
+    hatalar = binance_hesap.hesap_ozeti()["hatalar"] if binance_hesap.bagli_mi() else {}
+    hata_sat = [f"❗ Binance {ad}: {m}" for ad, m in hatalar.items()]
     if not durumlar:
-        return ("🛑 Stop hatırlatıcı: kayıtlı açık LONG işlemin yok.\n"
-                "İşleme girince kaydet, bot her gün stopunu hatırlatsın: /al BTC 0.01 60000 (kaldıraçlıysa sonuna 5x)")
-    sat = [f"🛑 STOPLARIM — {datetime.now():%d.%m %H:%M}", "Kayıtlı LONG işlemlerin için kuralın güncel stopları:", ""]
+        return "\n".join(["🛑 Stop hatırlatıcı: açık LONG işlemin yok.",
+                          "İşleme girince kaydet, bot her gün stopunu hatırlatsın: /al BTC 0.01 60000 (kaldıraçlıysa sonuna 5x)",
+                          ("Binance bağlı: açık LONG pozisyon görünmüyor." if binance_hesap.bagli_mi() else
+                           "Ya da Binance'i salt okunur bağla, pozisyonların otomatik okunsun: /binance")] + hata_sat)
+    sat = [f"🛑 STOPLARIM — {datetime.now():%d.%m %H:%M}", "Açık LONG işlemlerin için kuralın güncel stopları:", ""]
     ikon = {"tamam": "🟢", "yakin": "⚠️", "altinda": "🔴", "cik": "🔴"}
     for d_ in durumlar:
+        etiket = KAYNAK_AD.get(d_.get("kaynak", "kasa"), "")
         if d_.get("hata"):
-            sat.append(f"❗ {d_['sembol']}: veri alınamadı")
+            sat.append(f"❗ {d_['sembol']}{etiket}: veri alınamadı")
             continue
         f, ort, k = d_["fiyat"], d_["ort"], d_["kaldirac"]
-        kz = (f / ort - 1) * k
         fx = lambda y: fy(d_["sembol"], y)
-        sat.append(f"{ikon[d_['seviye']]} {d_['sembol']} • giriş {fx(ort)} → şimdi {fx(f)} ({kz * 100:+.1f}%"
-                   + (f", {k:g}x" if k > 1 else "") + ")")
+        if ort:
+            kz = (f / ort - 1) * k
+            dolar = f", {d_['kz']:+,.2f}$" if d_.get("kz") is not None else ""
+            sat.append(f"{ikon[d_['seviye']]} {d_['sembol']}{etiket} • giriş {fx(ort)} → şimdi {fx(f)} ({kz * 100:+.1f}%"
+                       + (f", {k:g}x" if k > 1 else "") + dolar + ")")
+        else:
+            sat.append(f"{ikon[d_['seviye']]} {d_['sembol']}{etiket} • {d_['miktar']:g} adet ≈ {f * d_['miktar']:,.0f}$ "
+                       f"• şimdi {fx(f)} (giriş fiyatı bilinmiyor)")
         for vade in ("uzun", "orta"):
             v = d_[vade]
             if v["durum"] == "LONG" and v.get("stop"):
@@ -1937,9 +1999,12 @@ def stop_mesaji(son_sonuc: list[dict]) -> str:
         if d_["liq"]:
             once = d_["stop"] and d_["liq"] >= d_["stop"]
             sat.append(f"   💀 Likidasyon ≈ {fx(d_['liq'])}" + (" — STOPTAN ÖNCE geliyor, kaldıracı düşür!" if once else ""))
-    sat += ["", "Stop kuralı: zirveden orta vade %10, uzun vade %15 aşağısı; fiyat yükseldikçe yükselir, asla inmez.",
-            "İşlemi kapattıysan kaydet: /sat BTC 0.01 65000"]
-    return "\n".join(sat)
+    sat += ["", "Stop kuralı: zirveden orta vade %10, uzun vade %15 aşağısı; fiyat yükseldikçe yükselir, asla inmez."]
+    if any(d_.get("kaynak") == "kasa" for d_ in durumlar):
+        sat.append("Kayıtlı işlemi kapattıysan kaydet: /sat BTC 0.01 65000")
+    if any(d_.get("kaynak", "").startswith("binance") for d_ in durumlar):
+        sat.append("Binance pozisyonları otomatik okunur (salt okunur). Bot emir vermez; stop emrini Binance'te kendin koy.")
+    return "\n".join(sat + hata_sat)
 
 
 def stop_uyarilari(tg, son_sonuc: list[dict]) -> None:
@@ -1954,22 +2019,183 @@ def stop_uyarilari(tg, son_sonuc: list[dict]) -> None:
     bugun = datetime.now().strftime("%Y-%m-%d")
     d = durum_oku()
     gonderilen = d.get("_stop_uyari", {})
-    yeni = [x for x in durumlar if gonderilen.get(x["sembol"]) != f"{bugun}|{x['seviye']}"]
+    yeni = [x for x in durumlar if gonderilen.get(x["anahtar"]) != f"{bugun}|{x['seviye']}"]
     for x in yeni:
-        gonderilen[x["sembol"]] = f"{bugun}|{x['seviye']}"
+        gonderilen[x["anahtar"]] = f"{bugun}|{x['seviye']}"
     d["_stop_uyari"] = gonderilen
     durum_yaz(d)
     for x in yeni:
         fx = lambda y: fy(x["sembol"], y)
+        ad = f"{x['sembol']} LONG{KAYNAK_AD.get(x['kaynak'], '')}"
+        kapat = ("Kapattıysan kaydet: /sat" if x["kaynak"] == "kasa" else
+                 "Bot emir vermez: kapatmak istersen Binance'te kendin kapat.")
         if x["seviye"] == "cik":
-            tg.gonder(f"🔴 SAT — {x['sembol']} LONG\nKural iki vadede de ÇIK diyor. Fiyat {fx(x['fiyat'])}.\n"
-                      "Kurala göre pozisyonu kapat. Kapattıysan kaydet: /sat")
+            tg.gonder(f"🔴 SAT — {ad}\nKural iki vadede de ÇIK diyor. Fiyat {fx(x['fiyat'])}.\n"
+                      f"Kurala göre pozisyonu kapat. {kapat}")
         elif x["seviye"] == "altinda":
-            tg.gonder(f"🔴 STOP ALTINDA — {x['sembol']} LONG\nFiyat {fx(x['fiyat'])}, stop {fx(x['stop'])}.\n"
-                      "Kurala göre SAT. Kapattıysan kaydet: /sat")
+            tg.gonder(f"🔴 STOP ALTINDA — {ad}\nFiyat {fx(x['fiyat'])}, stop {fx(x['stop'])}.\n"
+                      f"Kurala göre SAT. {kapat}")
         else:
-            tg.gonder(f"⚠️ STOPA YAKIN — {x['sembol']} LONG\nFiyat {fx(x['fiyat'])}, stop {fx(x['stop'])} "
+            tg.gonder(f"⚠️ STOPA YAKIN — {ad}\nFiyat {fx(x['fiyat'])}, stop {fx(x['stop'])} "
                       f"(%{(x['fiyat'] - x['stop']) / x['fiyat'] * 100:.1f} kaldı). Stop emrin borsada duruyor mu?")
+
+
+# ================================================================ Binance (salt okunur)
+
+BINANCE_NASIL = (
+    "Binance anahtarı nasıl oluşturulur (SADECE OKUMA):\n"
+    "1) Binance uygulaması → Profil → Hesap → API Yönetimi → API Oluştur\n"
+    "2) 'Sistem tarafından oluşturulan' (System generated) seç, bir isim ver (ör. sinyalbot)\n"
+    "3) İzinlerde YALNIZCA 'Enable Reading' (Okumayı etkinleştir) açık kalsın.\n"
+    "   ❌ Spot & Marjin işlem, ❌ Vadeli, ❌ Para çekme, ❌ Transfer: hepsi KAPALI.\n"
+    "4) API Key ve Secret Key'i kopyala (Secret bir kez gösterilir).")
+
+
+def binance_baglan_menusu() -> tuple[str, dict | None]:
+    BEKLEYEN_ANAHTAR.clear()
+    BEKLEYEN_ANAHTAR.update(saglayici="binance", asama="key", zaman=time.time())
+    return ("🔗 Binance salt okunur bağlantı\n\n" + BINANCE_NASIL + "\n\n"
+            "Şimdi önce API KEY'i buraya yapıştır ve gönder (10 dakika içinde).\n"
+            "Bot mesajını sohbetten siler, sonra Secret Key'i ister.\n\n"
+            "Bot bu anahtarla yalnızca bakiyeni ve pozisyonlarını OKUR. Emir vermez, para hareket ettirmez. "
+            "Anahtarda işlem/çekim izni varsa bot onu kullanmaz ve siler.", None)
+
+
+def binance_anahtar_isle(tg: Telegram, anahtar: str, silindi: bool) -> None:
+    import re
+    asama = BEKLEYEN_ANAHTAR.pop("asama", "key")
+    gecici_key = BEKLEYEN_ANAHTAR.pop("gecici_key", None)
+    BEKLEYEN_ANAHTAR.clear()
+    sil_notu = "" if silindi else " ⚠️ Mesajını sohbetten kendin sil."
+    if not re.fullmatch(r"[A-Za-z0-9]{50,100}", anahtar):
+        tg.gonder("❗ Bu bir Binance anahtarına benzemiyor (64 harf/rakam olmalı)." + sil_notu +
+                  "\nTekrar denemek için: /anahtar binance")
+        return
+    if asama == "key":
+        BEKLEYEN_ANAHTAR.update(saglayici="binance", asama="secret", gecici_key=anahtar, zaman=time.time())
+        tg.gonder("✅ API Key alındı" + (" ve mesajın silindi." if silindi else "." + sil_notu) +
+                  "\nŞimdi SECRET KEY'i yapıştır ve gönder.")
+        return
+    if not gecici_key or anahtar == gecici_key:
+        tg.gonder("❗ Secret Key, API Key ile aynı olamaz. Baştan başla: /anahtar binance")
+        return
+    env_yaz({"BINANCE_API_KEY": gecici_key, "BINANCE_API_SECRET": anahtar})
+    binance_hesap.onbellek_temizle()
+    tg.gonder("🔑 Binance anahtarı kaydedildi" + (" ve mesajın silindi." if silindi else "." + sil_notu) +
+              "\nİzinler kontrol ediliyor...")
+    try:
+        iz = binance_hesap.izinler()
+    except Exception as e:
+        kod = getattr(e, "kod", None)
+        if kod in (-2015, -2014, -1022, -2008):
+            env_yaz({"BINANCE_API_KEY": None, "BINANCE_API_SECRET": None})
+            tg.gonder(f"❗ Anahtar çalışmadı: {binance_hesap.hata_aciklama(e)}\nAnahtar silindi. "
+                      "Kopyalarken eksik/fazla karakter olmasın. Yeniden: /anahtar binance")
+        else:
+            tg.gonder(f"⚠️ Şu an denenemedi: {binance_hesap.hata_aciklama(e)}\n"
+                      "Anahtar kayıtlı kaldı; birazdan /binance yaz.")
+        return
+    tehlike = binance_hesap.tehlikeli_izinler(iz)
+    if tehlike:
+        env_yaz({"BINANCE_API_KEY": None, "BINANCE_API_SECRET": None})
+        tg.gonder("⛔ BU ANAHTARDA FAZLA İZİN VAR: " + ", ".join(tehlike) + ".\n"
+                  "Bot bu anahtarı KULLANMAYACAK ve dosyadan sildi.\n\n"
+                  "Yapman gereken:\n1) Binance → API Yönetimi → bu anahtarı SİL.\n"
+                  "2) Yeni anahtar oluştur, YALNIZCA 'Enable Reading' açık olsun.\n"
+                  "3) Sonra tekrar: /anahtar binance")
+        return
+    if not iz.get("enableReading"):
+        env_yaz({"BINANCE_API_KEY": None, "BINANCE_API_SECRET": None})
+        tg.gonder("❗ Anahtarda 'Enable Reading' izni kapalı, bot okuyamaz. Anahtar silindi.\n"
+                  "Okuma izni açık yeni anahtar oluştur: /anahtar binance")
+        return
+    tg.gonder("✅ Binance bağlandı: anahtar SADECE OKUMA izinli." +
+              ("" if iz.get("ipRestrict") else "\n(İstersen Binance'te IP kısıtlaması da ekleyebilirsin; tablette IP değişirse bağlantı kopar.)"))
+    metin, dugme = binance_mesaji([])
+    tg.gonder(metin, dugme)
+
+
+def binance_mesaji(son_sonuc: list[dict]) -> tuple[str, dict | None]:
+    """Binance pozisyonları, gerçekleşmemiş K/Z, likidasyon ve kuralın stopu (salt okunur)."""
+    if not binance_hesap.bagli_mi():
+        return ("🔗 Binance bağlı değil.\n\nBağlarsan bot açık pozisyonlarını otomatik okur, /stop hatırlatıcısı "
+                "/al kaydı olmadan da çalışır.\n\n" + BINANCE_NASIL,
+                satir_dugmeler([("🔗 Binance bağla", "/anahtar binance")], 1))
+    oz = binance_hesap.hesap_ozeti(zorla=True)
+    harita = {s_["pair"]: s_ for s_ in son_sonuc if "hata" not in s_}
+    sat = [f"🔗 BINANCE — {datetime.now():%d.%m %H:%M} (salt okunur)", ""]
+
+    def kural(sembol: str, f: float) -> list[str]:
+        a = _analiz_onbellekli(sembol, harita)
+        if a is None or tur(sembol) == "forex":
+            return ["   🛑 Kural stopu: veri yok"]
+        u, o = a["vadeler"]["uzun"], a["vadeler"]["orta"]
+        stoplar = [x["stop"] for x in (u, o) if x["durum"] == "LONG" and x.get("stop")]
+        if not stoplar:
+            return ["   🔴 Kural iki vadede de ÇIK / BEKLE diyor (LONG için uygun değil)"]
+        s = max(stoplar)
+        return [f"   🛑 Kural stopu {fy(sembol, s)} (fiyatın %{(f - s) / f * 100:.1f} altı)"
+                + (" 🔴 ALTINDA" if f <= s else (" ⚠️ yakın" if (f - s) / f <= STOP_YAKIN else ""))]
+
+    if oz["vadeli"]:
+        sat.append("📌 Vadeli (USDⓈ-M) pozisyonlar:")
+        toplam = 0.0
+        for p in oz["vadeli"]:
+            fx = lambda y: fy(p["sembol"], y)
+            uzun = p["yon"] == "LONG"
+            k = p["kaldirac"] or 1.0
+            toplam += p["kz"]
+            yuzde = ((p["mark"] / p["giris"] - 1) * (1 if uzun else -1) * k * 100) if p["giris"] else 0.0
+            sat.append(f"{'🟢' if uzun else '🟣'} {p['sembol']} {p['yon']} {k:g}x • {p['miktar']:g} adet")
+            sat.append(f"   giriş {fx(p['giris'])} → şimdi {fx(p['mark'])} • K/Z {p['kz']:+,.2f}$ ({yuzde:+.1f}%)")
+            if p["liq"]:
+                uzak = abs(p["mark"] - p["liq"]) / p["mark"] * 100 if p["mark"] else 0
+                sat.append(f"   💀 Likidasyon {fx(p['liq'])} (fiyatın %{uzak:.1f} {'altı' if uzun else 'üstü'})")
+            if uzun:
+                kl = kural(p["sembol"], p["mark"])
+                sat += kl
+                a = _analiz_onbellekli(p["sembol"], harita)
+                if a and p["liq"] and tur(p["sembol"]) != "forex":
+                    st = [x["stop"] for x in (a["vadeler"]["uzun"], a["vadeler"]["orta"]) if x["durum"] == "LONG" and x.get("stop")]
+                    if st and p["liq"] >= max(st):
+                        sat.append("   ☠️ Likidasyon kuralın stopundan ÖNCE geliyor: bu kaldıraç kurala göre fazla.")
+            else:
+                sat.append("   ℹ️ Kriptoda kuralın SHORT'u yok (testte zarar ettirdi); stopunu kendin belirle.")
+        sat += [f"   Toplam gerçekleşmemiş K/Z: {toplam:+,.2f}$", ""]
+    elif "vadeli" not in oz["hatalar"]:
+        sat += ["📌 Vadeli: açık pozisyon yok.", ""]
+
+    stabil = [b for b in oz["spot"] if b["varlik"].upper() in binance_hesap.STABIL]
+    diger = [b for b in oz["spot"] if b["varlik"].upper() not in binance_hesap.STABIL and not b["varlik"].upper().startswith("LD")]
+    if oz["spot"]:
+        sat.append("💰 Spot bakiyeler:")
+        if stabil:
+            sat.append("   💵 " + " • ".join(f"{b['toplam']:,.2f} {b['varlik']}" for b in stabil))
+        kucuk = 0
+        for b in diger:
+            a = _analiz_onbellekli(b["varlik"].upper(), harita)
+            if a is None:
+                kucuk += 1
+                continue
+            f = a["fiyat"]
+            if f * b["toplam"] < SPOT_KUCUK:
+                kucuk += 1
+                continue
+            sat.append(f"🟢 {b['varlik']} • {b['toplam']:g} adet ≈ {f * b['toplam']:,.0f}$ (şimdi {fy(b['varlik'], f)})"
+                       + (f", {b['kilitli']:g} emirde" if b["kilitli"] else ""))
+            sat += kural(b["varlik"].upper(), f)
+        if kucuk:
+            sat.append(f"   (+{kucuk} küçük/analiz edilemeyen bakiye gösterilmedi)")
+        sat.append("")
+    elif "spot" not in oz["hatalar"]:
+        sat += ["💰 Spot: bakiye yok.", ""]
+
+    for ad, m in oz["hatalar"].items():
+        sat.append(f"❗ {'Vadeli' if ad == 'vadeli' else 'Spot'} okunamadı: {m}")
+    sat += ["Bot yalnızca OKUR: emir vermez, para hareket ettirmez. Stop emrini Binance'te kendin koy.",
+            "Stop uyarıları her 15 dakikada bu pozisyonlar için de çalışır (/stop).",
+            "Bağlantıyı kaldırmak için: /binance sil"]
+    return "\n".join(sat), satir_dugmeler([("🛑 Stoplarım", "/stop"), ("🔄 Yenile", "/binance")], 2)
 
 
 def taze_al_kontrol(tg) -> None:
@@ -2132,7 +2358,7 @@ BUTON_KOMUT = {
     "🔎 Tara": "/tara", "📰 Haber": "/haber", "🏛 Siyaset": "/siyaset", "🤖 Yapay zekâ": "/yz",
     "🌍 Piyasa özeti": "/piyasa", "📋 Karne": "/karne", "🗓 Rapor": "/rapor", "💼 Kasa": "/kasa",
     "⏰ Alarmlar": "/alarmlar", "🩺 Sağlık": "/saglik", "☰ Diğer": "/menu",
-    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🎯 Canlı fırsat": "/canli", "📈 Grafik": "/grafik", "📒 Sanal portföy": "/sanal", "🛑 Stoplarım": "/stop", "🌡 Duyarlılık": "/duyarlilik", "🆕 Taze AL": "/taze", "🌐 Tüm piyasa": "/canli tum", "🧠 Uzman analizi": "/uzman", "🔬 Araştırma": "/arastir",
+    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🎯 Canlı fırsat": "/canli", "📈 Grafik": "/grafik", "📒 Sanal portföy": "/sanal", "🛑 Stoplarım": "/stop", "🔗 Binance": "/binance", "🌡 Duyarlılık": "/duyarlilik", "🆕 Taze AL": "/taze", "🌐 Tüm piyasa": "/canli tum", "🧠 Uzman analizi": "/uzman", "🔬 Araştırma": "/arastir",
 }
 ANA_KLAVYE = {"keyboard": [["🎯 Canlı fırsat", "🔬 Araştırma", "🧠 Uzman analizi", "⚡ İşlem planı"], ["🔥 Fırsatlar", "🚦 Sinyaller", "📊 Durum", "🔍 Detay"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
                            ["🤖 Yapay zekâ", "🌍 Piyasa özeti", "📋 Karne"], ["🗓 Rapor", "💼 Kasa", "⏰ Alarmlar"],
@@ -2150,7 +2376,7 @@ MENU_KOMUTLARI = [
     ("siyaset", "ABD siyasetçi işlemleri"), ("yz", "Yapay zekâya sor"), ("piyasa", "Yapay zekâ piyasa özeti"),
     ("kasa", "Kasam, kâr/zarar"), ("islemler", "İşlem kayıtlarım"), ("alarmlar", "Fiyat alarmları"),
     ("alarm", "Alarm kur"), ("son", "Son sinyaller"), ("kaldirac", "Kaldıraç hesabı (20x, 50x)"), ("vade", "Vade bildirimleri"),
-    ("anahtar", "Yapay zekâ anahtarı ekle"), ("yzsec", "Yapay zekâ seç"), ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
+    ("binance", "Binance pozisyonlarım (salt okunur)"), ("anahtar", "Yapay zekâ / Binance anahtarı ekle"), ("yzsec", "Yapay zekâ seç"), ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
 ]
 
 YZ_HAZIR = {
@@ -2180,7 +2406,7 @@ DIGER_DUGMELER = satir_dugmeler([
     ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç hesabı", "/kaldirac"),
     ("⏱ Vade bildirimleri", "/vade"), ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"),
     ("➕ Alarm kur", "/alarm"), ("💵 Sermaye gir", "/nakit"), ("🏛 Siyaset", "/siyaset"),
-    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı ekle", "/anahtar"), ("❓ Yardım", "/yardim")], 3)
+    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı ekle", "/anahtar"), ("🔗 Binance", "/binance"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ bildirim
@@ -2530,7 +2756,8 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/grafik ETH — kural grafiği (mum, ortalama, geçmiş AL/SAT, stop)\n"
           "/habernabzi — önemli haber bildirimleri (Investing.com, CoinDesk, CNBC...)\n"
           "/sanal — sanal portföy: bot sinyallerine sanal parayla girer/çıkar, kaldıraç karşılaştırması\n"
-          "/stop — kayıtlı LONG işlemlerinin güncel stopları (her sabah + stopa yaklaşınca uyarı)\n"
+          "/stop — kayıtlı ve Binance'teki LONG işlemlerinin güncel stopları (her sabah + stopa yaklaşınca uyarı)\n"
+          "/binance — Binance pozisyonların (salt okunur): K/Z, likidasyon, kuralın stopu • /binance sil\n"
           "/duyarlilik — Korku/Açgözlülük, BTC hakimiyeti, fonlama, VIX\n"
           "/taze — tüm piyasada yeni AL'a dönenler (otomatik: 12, 16, 20)\n"
           "/firsat — günün en çok yükselen/düşen coinleri\n"
@@ -2753,6 +2980,18 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         if not son_sonuc:
             son_sonuc = hepsini_analiz_et(pairs)
         tg.gonder(stop_mesaji(son_sonuc))
+    elif ad == "/binance":
+        if arg.lower().startswith("sil") or arg.lower().startswith("kaldir") or arg.lower().startswith("kaldır"):
+            env_yaz({"BINANCE_API_KEY": None, "BINANCE_API_SECRET": None})
+            binance_hesap.onbellek_temizle()
+            tg.gonder("🔌 Binance bağlantısı kaldırıldı, anahtar dosyadan silindi.\n"
+                      "Binance'te de API Yönetimi'nden anahtarı silmeni öneririm.")
+        elif arg.lower().startswith("bagla") or arg.lower().startswith("bağla"):
+            metin, dugme = binance_baglan_menusu()
+            tg.gonder(metin, dugme)
+        else:
+            metin, dugme = binance_mesaji(son_sonuc)
+            tg.gonder(metin, dugme)
     elif ad in ("/duyarlilik", "/duyarlılık", "/korku"):
         tg.gonder(duyarlilik_mesaji())
     elif ad in ("/taze", "/yenial"):
@@ -2916,7 +3155,7 @@ def calis(pairs: list[str], tg: Telegram) -> None:
                 ek = [x for x in (duyarlilik.kisa_ozet(), portfoy.kisa_ozet(sanal_fiyatlar(son_sonuc))) if x]
                 if ek:
                     tg.gonder("\n".join(ek))
-                if _acik_longlar():
+                if _acik_longlar() or binance_hesap.bagli_mi():
                     tg.gonder(stop_mesaji(son_sonuc))
                 tg.gonder(haber_mesaji())
                 gunluk_genis_ozet(tg)
