@@ -142,7 +142,12 @@ def rapor(fiyat_al, sinyal_al=None) -> str:
 
 
 def sayi(x: float) -> str:
-    return f"{x:,.2f}" if abs(x) >= 1 else f"{x:.6g}"
+    """1'den büyükse 2 ondalık; küçük fiyatlarda (ör. PEPE) bilimsel gösterim yerine 4 anlamlı basamak."""
+    if abs(x) >= 1 or x == 0:
+        return f"{x:,.2f}"
+    import math
+    basamak = min(12, max(4, -math.floor(math.log10(abs(x))) + 3))
+    return f"{x:.{basamak}f}"
 
 
 def islem_listesi(n: int = 15) -> str:

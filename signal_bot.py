@@ -53,7 +53,7 @@ import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "7.0"
+SURUM = "7.1"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -258,7 +258,7 @@ def fy(pair: str, f: float | None) -> str:
     if f is None:
         return "-"
     if tur(pair) != "forex":
-        return f"{f:,.2f}" if f >= 1 else f"{f:.6g}"
+        return kasa.sayi(f)
     return f"{f:.3f}" if "JPY" in pair.upper() else f"{f:.5f}"
 
 
