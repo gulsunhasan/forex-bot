@@ -1909,13 +1909,14 @@ def _analiz_onbellekli(sembol: str, harita: dict) -> dict | None:
 
 def _izlenen_longlar() -> list[dict]:
     """Kasa kayıtlı LONG'lar + (bağlıysa) Binance'teki gerçek LONG'lar."""
-    out = [{"sembol": s, **p, "kaynak": "kasa"} for s, p in _acik_longlar().items()]
+    binance = []
     if binance_hesap.bagli_mi():
         try:
-            out += binance_hesap.long_pozisyonlar()
+            binance = binance_hesap.long_pozisyonlar()
         except Exception as e:
             print(f"  binance okuma hatası: {type(e).__name__}")
-    return out
+    b_semboller = {x["sembol"] for x in binance}  # aynı sembol iki kaynakta varsa Binance esas
+    return [{"sembol": s, **p, "kaynak": "kasa"} for s, p in _acik_longlar().items() if s not in b_semboller] + binance
 
 
 def stop_durumlari(son_sonuc: list[dict]) -> list[dict]:

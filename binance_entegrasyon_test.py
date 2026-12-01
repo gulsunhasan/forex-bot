@@ -52,7 +52,10 @@ st = sb.stop_mesaji([]); print(st); print("-----")
 assert "ETH (Binance vadeli)" in st and "BTC (Binance spot)" in st and "giriş fiyatı bilinmiyor" in st
 # kasa kaydı da çalışsın
 kasa.islem_ekle("al", "BTC", 0.02, 85000, "USD")
-st = sb.stop_mesaji([]); assert st.count("BTC") >= 2 and "/sat BTC" in st
+st = sb.stop_mesaji([]); assert "BTC (Binance spot)" in st and "giriş 85,000" not in st  # Binance esas
+kasa.islem_ekle("al", "SOL", 1, 150, "USD")
+sb.analiz = lambda s, _e=sb.analiz: {"pair":"SOL","fiyat":160,"vadeler":{"uzun":v("LONG",140),"orta":v("LONG",145),"kisa":v("NAKIT",None)}} if s == "SOL" else _e(s)
+st = sb.stop_mesaji([]); assert "SOL • giriş" in st and "/sat BTC" in st
 # uyarılar: ETH 2950, orta stop 2880 → %2.4 yakın
 tg.m.clear(); sb.stop_uyarilari(tg, [])
 assert len(tg.m) == 1 and "STOPA YAKIN — ETH LONG (Binance vadeli)" in tg.m[0], tg.m
