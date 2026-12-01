@@ -1687,7 +1687,13 @@ def anahtar_menusu(arg: str) -> tuple[str, dict | None]:
 
 def yz_yanit(soru: str, son_sonuc: list[dict]) -> str:
     cevap = yz.sor(soru, yz_baglami(son_sonuc), tercih=yz_tercih())
-    return cevap if cevap is not None else otomatik_yorum(son_sonuc, soru)
+    if cevap is None:
+        return otomatik_yorum(son_sonuc, soru)
+    bas = cevap[:80].lower()
+    if any(k in bas for k in ("hatası", "yoğun", "sınırı", "ulaşılamadı", "geçersiz", "yanıtlamadı", "boş yanıt")):
+        # Yapay zekâ şu an yanıt veremedi: hata notu + botun kendi kural tabanlı yorumu
+        return cevap + "\n\n" + otomatik_yorum(son_sonuc, soru)
+    return cevap
 
 
 # ================================================================ geçmiş analiz, haber, yapay zekâ

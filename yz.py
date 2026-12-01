@@ -16,6 +16,7 @@ sığacak kısa, Türkçe bir yanıt verir. İşlem açmaz.
 from __future__ import annotations
 
 import json
+import time
 import os
 import ssl
 import urllib.error
@@ -109,17 +110,25 @@ def _gemini(icerik: str, timeout: int) -> str:
     modeller = [os.environ.get("GEMINI_MODEL", "gemini-flash-latest"), GEMINI_YEDEK_MODEL]
     son_hata = None
     for model in dict.fromkeys(modeller):
-        req = urllib.request.Request(
-            GEMINI_URL.format(model=model), data=json.dumps(govde).encode(), method="POST",
-            headers={"content-type": "application/json", "x-goog-api-key": anahtar})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
-                yanit = json.load(r)
-        except urllib.error.HTTPError as e:
-            son_hata = e
-            if e.code == 404:  # model adı değişmiş olabilir: yedek modeli dene
-                continue
-            raise
+        yanit = None
+        for deneme in range(2):  # yoğunlukta (429/5xx) aynı modeli bir kez daha dene
+            req = urllib.request.Request(
+                GEMINI_URL.format(model=model), data=json.dumps(govde).encode(), method="POST",
+                headers={"content-type": "application/json", "x-goog-api-key": anahtar})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
+                    yanit = json.load(r)
+                break
+            except urllib.error.HTTPError as e:
+                son_hata = e
+                if e.code in (429, 500, 502, 503, 504) and deneme == 0:
+                    time.sleep(4)
+                    continue
+                if e.code in (404, 429, 500, 502, 503, 504):  # yoğun ya da ad değişmiş: yedek modele geç
+                    break
+                raise
+        if yanit is None:
+            continue
         if yanit.get("promptFeedback", {}).get("blockReason"):
             return "🤖 Gemini bu soruyu yanıtlamadı. Farklı sorup tekrar deneyin."
         parcalar = ((yanit.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
@@ -173,6 +182,8 @@ def sor(soru: str, baglam: str = "", timeout: int = 240, tercih: str | None = No
                 return f"🤖 Gemini: anahtar veya istek geçersiz ({e.code}). ~/.forexbot.env içindeki GEMINI_API_KEY'i kontrol edin."
             if e.code == 429:
                 return "🤖 Gemini ücretsiz kullanım sınırı doldu (429). Biraz sonra tekrar deneyin."
+            if e.code in (500, 502, 503, 504):
+                return f"🤖 Gemini şu an yoğun ({e.code}), iki model de denendi. Birkaç dakika sonra tekrar deneyin."
             return f"🤖 Gemini hatası ({e.code})."
         except Exception as e:
             return f"🤖 Gemini'ye ulaşılamadı: {type(e).__name__}"
