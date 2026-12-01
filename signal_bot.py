@@ -47,13 +47,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # strateji.py / gostergeler.py her durumda bulunsun
 import evren  # noqa: E402
 import gecmis  # noqa: E402
+import islem_plani  # noqa: E402
 import karne  # noqa: E402
 import kasa  # noqa: E402
 import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "7.2"
+SURUM = "8.0"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -862,6 +863,128 @@ def oto_tavan_al(sembol: str) -> float:
     return strateji.OTO_KALDIRAC[tur(sembol)]["tavan"]
 
 
+# ================================================================ işlem planı ve günün hareketlileri
+
+def plan_ayarlari(arg: str) -> tuple[str, dict, int | None]:
+    """'/plan ETH 5000 20 100 50 long teminat' → (sembol, ayarlar, yön). Eksikler son kullanılandan."""
+    parca = arg.replace(",", ".").split()
+    sembol = parca[0].upper().replace("/", "") if parca else ""
+    ayar = dict(islem_plani.VARSAYILAN, **durum_oku().get("_plan", {}))
+    sayilar, yon = [], None
+    for x in parca[1:]:
+        xl = x.lower().rstrip("x$")
+        if xl in ("long", "al", "buy"):
+            yon = 1
+        elif xl in ("short", "sat", "sell"):
+            yon = -1
+        elif xl == "teminat":
+            ayar["teminat_mi"] = True
+        else:
+            try:
+                sayilar.append(float(xl))
+            except ValueError:
+                pass
+    for anahtar, deger in zip(("pozisyon", "kaldirac", "hedef", "zarar"), sayilar):
+        ayar[anahtar] = deger
+    if len(sayilar) >= 3 and len(sayilar) < 4:
+        ayar["zarar"] = ayar["hedef"] / 2  # zarar yazılmadıysa hedefin yarısı (1:2 risk/ödül)
+    return sembol, ayar, yon
+
+
+def plan_mesaji(arg: str) -> tuple[str, str | None, dict | None]:
+    sembol, ayar, yon_secim = plan_ayarlari(arg)
+    if not sembol:
+        return ("Kullanım: /plan ETH 5000 20 100 50\n(sembol, pozisyon $, kaldıraç, hedef kâr $, en fazla zarar $)\n"
+                "Yön yazmazsan grafik göstergesine göre seçilir: /plan ETH 5000 20 100 50 short", None, None)
+    try:
+        if kripto_mu(sembol):
+            saatlik = kapanmis(kaynaklar.binance_mumlar(coin_adi(sembol), "1h", limit=1000), "1h")
+        else:
+            saatlik = kapanmis(yahoo(sembol, "1h", "60d"), "1h")
+    except Exception as e:
+        return (f"❗ {sembol}: veri alınamadı ({type(e).__name__}).", None, None)
+    if len(saatlik) < 100:
+        return (f"❗ {sembol}: yeterli saatlik veri yok.", None, None)
+    pozisyon = ayar["pozisyon"] * (ayar["kaldirac"] if ayar.get("teminat_mi") else 1)
+    gk = islem_plani.grafik_kontrol(saatlik)
+    yon = yon_secim or gk["yon"]
+    try:
+        anlik = fiyat_bilgi(sembol)
+        fiyat = anlik[0] if anlik else saatlik[-1]["c"]
+    except Exception:
+        fiyat = saatlik[-1]["c"]
+    pl = islem_plani.plan_hesapla(fiyat, yon, pozisyon, ayar["kaldirac"], ayar["hedef"], ayar["zarar"])
+    gi = islem_plani.gecmis_isabet(saatlik, yon, pl["tp_hareket"], pl["sl_hareket"])
+    ters = islem_plani.gecmis_isabet(saatlik, -yon, pl["tp_hareket"], pl["sl_hareket"])
+    ev = gi["tp"] * pl["hedef"] - gi["sl"] * pl["zarar"]
+    ev_ters = ters["tp"] * pl["hedef"] - ters["sl"] * pl["zarar"]
+    yad = "LONG (al)" if yon == 1 else "SHORT (sat)"
+    f = lambda x: fy(sembol, x)
+    sat = [f"⚡ {sembol} — işlem planı: {yad}, {pl['kaldirac']:g}x", f"Giriş (şu an): {f(fiyat)}",
+           f"Pozisyon {pozisyon:,.0f}$ • teminat {pl['teminat']:,.0f}$ • komisyon ~{pl['komisyon']:,.2f}$", "",
+           f"🎯 Kâr al:  {f(pl['tp'])} ({yon * pl['tp_hareket'] * 100:+.2f}%) → +{pl['hedef']:,.0f}$ net",
+           f"🛑 Stop:    {f(pl['sl'])} ({-yon * pl['sl_hareket'] * 100:+.2f}%) → −{pl['zarar']:,.0f}$ net",
+           f"💀 Likidasyon: {f(pl['liq'])} ({-yon * pl['liq_hareket'] * 100:+.2f}%)"]
+    if not pl["sl_once_liq"]:
+        sat.append("❗ Stop likidasyondan SONRA geliyor: stop çalışmadan hesap sıfırlanır. Kaldıracı düşür.")
+    sat += ["", "📈 Grafik kontrolü (1 saatlik):",
+            f"• Son 24 saat {gk['degisim_24s'] * 100:+.1f}% • RSI {gk['rsi']:.0f}"
+            + (" (aşırı alım)" if gk["rsi"] > 70 else " (aşırı satım)" if gk["rsi"] < 30 else ""),
+            f"• Kısa vade yön göstergesi (SMA20/50): {'↑ yukarı' if gk['yon'] == 1 else '↓ aşağı'}"
+            + ("" if yon_secim is None else f" • sen {yad} seçtin"),
+            f"• 48 saatlik destek {f(gk['destek'])} • direnç {f(gk['direnc'])}",
+            f"• Saatlik ortalama hareket %{gk['atr_yuzde'] * 100:.2f}"]
+    if yon == 1 and pl["tp"] > gk["direnc"] or yon == -1 and pl["tp"] < gk["destek"]:
+        sat.append("⚠️ Kâr al seviyesi 48 saatlik aralığın dışında: ulaşması zor olabilir.")
+    if pl["sl_hareket"] < gk["atr_yuzde"] * 1.5:
+        sat.append("⚠️ Stop normal saatlik dalgalanmaya çok yakın: gürültüde tetiklenebilir.")
+    sat += ["", f"📊 Geçmiş isabet ({gi['n']} saatlik giriş, son ~{gi['n'] // 24} gün, {gi['ufuk']} saat içinde):",
+            f"• {yad}: önce kâr %{gi['tp'] * 100:.0f} • önce stop %{gi['sl'] * 100:.0f} • hiçbiri %{gi['hic'] * 100:.0f}",
+            f"  → işlem başı ortalama {ev:+,.1f}$",
+            f"• Ters yön: önce kâr %{ters['tp'] * 100:.0f} • önce stop %{ters['sl'] * 100:.0f} → {ev_ters:+,.1f}$",
+            "", "Bot fiyatı öngöremez; yön göstergesinin testte kanıtlanmış avantajı yok. Geçmiş isabet",
+            "geleceği garanti etmez. Bot işlem açmaz; yatırım tavsiyesi değildir."]
+    d = durum_oku()
+    d["_plan"] = {k: ayar[k] for k in ("pozisyon", "kaldirac", "hedef", "zarar")}
+    durum_yaz(d)
+    taban = f"/plan {sembol} {ayar['pozisyon']:g} {{k}} {ayar['hedef']:g} {ayar['zarar']:g} {'long' if yon == 1 else 'short'}"
+    dugme = satir_dugmeler(
+        [("🔄 " + ("SHORT" if yon == 1 else "LONG") + " planı",
+          f"/plan {sembol} {ayar['pozisyon']:g} {ayar['kaldirac']:g} {ayar['hedef']:g} {ayar['zarar']:g} {'short' if yon == 1 else 'long'}")]
+        + [(f"{k}x", taban.format(k=k)) for k in (5, 10, 20, 50)]
+        + [(f"hedef {h}$", f"/plan {sembol} {ayar['pozisyon']:g} {ayar['kaldirac']:g} {h} {h / 2:g} {'long' if yon == 1 else 'short'}")
+           for h in (50, 100, 200)]
+        + [(f"poz {p_:,}$", f"/plan {sembol} {p_} {ayar['kaldirac']:g} {ayar['hedef']:g} {ayar['zarar']:g} {'long' if yon == 1 else 'short'}")
+           for p_ in (1000, 5000, 10000)], 4)
+    url = islem_plani.grafik_url(saatlik, pl, f"{sembol} {yad} {pl['kaldirac']:g}x — TP {f(pl['tp'])} / SL {f(pl['sl'])}")
+    return "\n".join(sat), url, dugme
+
+
+def firsat_mesaji() -> tuple[str, dict | None]:
+    try:
+        veri = None
+        for host in ("https://api.binance.com", "https://data-api.binance.vision"):
+            try:
+                veri = http_json(f"{host}/api/v3/ticker/24hr", timeout=30)
+                break
+            except Exception:
+                continue
+        temiz = {c for c, _ in evren.binance_coinler(min_hacim=5_000_000)}
+    except Exception as e:
+        return (f"❗ Binance verisi alınamadı ({type(e).__name__}).", None)
+    liste = [(float(t["priceChangePercent"]), t["symbol"][:-4]) for t in (veri or [])
+             if t["symbol"].endswith("USDT") and t["symbol"][:-4] in temiz]
+    liste.sort(reverse=True)
+    yukselen, dusen = liste[:8], liste[-8:][::-1]
+    sat = ["🔥 Günün hareketlileri (Binance, 24 saat, hacmi 5M$ üstü)", "", "📈 En çok yükselen:"]
+    sat += [f"  {c:8} {d:+.1f}%" for d, c in yukselen]
+    sat += ["", "📉 En zayıflar:"] + [f"  {c:8} {d:+.1f}%" for d, c in dusen]
+    sat += ["", "Dün çok yükselen bugün de yükselir diye bir kural yok; testlerde kısa vade yön kuralları",
+            "kârlı çıkmadı. Bir coine dokun: işlem planı (TP/SL, kaldıraç, geçmiş isabet)."]
+    dugme = satir_dugmeler([(f"{c} {d:+.0f}%", f"/plan {c}") for d, c in yukselen[:4] + dusen[:4]], 4)
+    return "\n".join(sat), dugme
+
+
 # ================================================================ net sinyal, karne, rapor, otomatik yorum
 
 def sinyal_tablosu(son_sonuc: list[dict]) -> str:
@@ -1196,14 +1319,16 @@ BUTON_KOMUT = {
     "🔎 Tara": "/tara", "📰 Haber": "/haber", "🏛 Siyaset": "/siyaset", "🤖 Yapay zekâ": "/yz",
     "🌍 Piyasa özeti": "/piyasa", "📋 Karne": "/karne", "🗓 Rapor": "/rapor", "💼 Kasa": "/kasa",
     "⏰ Alarmlar": "/alarmlar", "🩺 Sağlık": "/saglik", "☰ Diğer": "/menu",
+    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat",
 }
-ANA_KLAVYE = {"keyboard": [["🚦 Sinyaller", "📊 Durum", "🔍 Detay"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
+ANA_KLAVYE = {"keyboard": [["⚡ İşlem planı", "🔥 Fırsatlar", "🚦 Sinyaller"], ["📊 Durum", "🔍 Detay", "🩺 Sağlık"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
                            ["🤖 Yapay zekâ", "🌍 Piyasa özeti", "📋 Karne"], ["🗓 Rapor", "💼 Kasa", "⏰ Alarmlar"],
-                           ["🩺 Sağlık", "☰ Diğer"]],
+                           ["☰ Diğer"]],
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
+    ("menu", "Ana menü ve düğmeler"), ("plan", "İşlem planı: TP, SL, kaldıraç"),
+    ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
     ("rapor", "Haftalık rapor"), ("durum", "Tüm piyasalar, 3 vade"), ("detay", "Bir sembolün ayrıntısı"),
     ("analiz", "Geçmiş analiz"), ("tara", "Tarama: coinler, BIST, ABD, Almanya, forex"),
     ("izle", "Sembolü ana listeye ekle"), ("izlenenler", "Eklenen semboller"), ("haber", "Haberler"),
@@ -1353,6 +1478,16 @@ class Telegram:
             elif metin.strip():
                 komutlar.append(["__metin", metin.strip(), str(msg.get("message_id", ""))])
         return komutlar
+
+    def foto_gonder(self, url: str, aciklama: str = "") -> bool:
+        if not self.aktif:
+            return False
+        try:
+            return self._api("sendPhoto", {"chat_id": self.chat_id, "photo": url, "caption": aciklama[:1000]},
+                             timeout=40).get("ok", False)
+        except Exception as e:
+            print(f"  Telegram foto hatası: {type(e).__name__}")
+            return False
 
     def mesaj_sil(self, message_id: str) -> bool:
         try:
@@ -1568,6 +1703,9 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/siyaset — ABD siyasetçi hisse işlemleri haberleri\n"
           "/yz soru — yapay zekâya sor (web'de arar)\n"
           "/piyasa — yapay zekâ ile günün piyasa özeti\n"
+          "/plan ETH 5000 20 100 50 — işlem planı: giriş, kâr al, stop, likidasyon,\n"
+          "   grafik ve geçmiş isabet (pozisyon $, kaldıraç, hedef kâr $, en fazla zarar $)\n"
+          "/firsat — günün en çok yükselen/düşen coinleri\n"
           "/sinyal — net AL / BEKLE tablosu\n"
           "/karne — sinyal karnesi (canlı + geçmiş)\n"
           "/rapor — haftalık rapor (pazar günleri otomatik)\n"
@@ -1662,6 +1800,19 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
             tg.gonder("Hangi vade?", satir_dugmeler([(strateji.VADE_AD[v], f"{ad} {v}") for v in VADELER]))
     elif ad == "/menu":
         tg.gonder("☰ Diğer işlemler:", DIGER_DUGMELER)
+    elif ad == "/plan":
+        if not arg:
+            tg.gonder("⚡ Hangi araç için işlem planı? (sonra kaldıraç, hedef ve pozisyonu düğmeyle değiştirebilirsin)",
+                      sembol_dugmeleri("/plan", ["BTC", "ETH", "SOL", "XRP", "DOGE", "BNB", "ADA", "AVAX"] + pairs))
+        else:
+            tg.gonder("⚡ Plan hazırlanıyor (grafik + geçmiş isabet)...")
+            metin, url, dugme = plan_mesaji(arg)
+            if url:
+                tg.foto_gonder(url, metin.split("\n")[0])
+            tg.gonder(metin, dugme)
+    elif ad in ("/firsat", "/fırsat"):
+        metin, dugme = firsat_mesaji()
+        tg.gonder(metin, dugme)
     elif ad in ("/sinyal", "/sinyaller"):
         if not son_sonuc:
             son_sonuc = hepsini_analiz_et(pairs)

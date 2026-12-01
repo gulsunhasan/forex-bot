@@ -49,6 +49,8 @@ Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber,
 | `/haber`, `/haber bitcoin` | Google Haberler: global, Türkiye, kripto, forex veya serbest konu |
 | `/siyaset` | ABD siyasetçi hisse işlemi haberleri (ücretsiz ham veri kalmadı; bildirimler 30–45 gün gecikmeli) |
 | `/yz soru`, `/piyasa` | Claude yapay zekâ: bot verisi + haberlerle yanıt, gerekirse web'de arar |
+| `/plan ETH 5000 20 100 50` | **işlem planı**: pozisyon $, kaldıraç, hedef kâr $, en fazla zarar $ → giriş, kâr al, stop, likidasyon (komisyon dahil), grafik resmi, destek/direnç, son ~40 günde aynı planın kaç kez önce kâra / önce stopa ulaştığı. Düğmelerle yön, kaldıraç, hedef, pozisyon değişir |
+| `/firsat` | Binance'te günün en çok yükselen / en zayıf coinleri; dokununca işlem planı |
 | `/sinyal` | net tablo: her sembol için 🟢 AL/TUT veya ⚪ BEKLE (ana sinyal = uzun vade) |
 | `/karne` | canlı sinyal karnesi (botun gönderdiği sinyallerin sonucu) + geçmiş karne düğmesi |
 | `/rapor` | haftalık rapor: 7 günlük değişim, haftanın sinyalleri, karne, kasa (pazar otomatik) |
@@ -146,6 +148,7 @@ Android ayarlarında Termux için **pil optimizasyonunu kapatın**, yoksa sistem
 - `gecmis.py`: geçmiş analiz (`/analiz`)
 - `yz.py`: Claude API bağlantısı (ham HTTP, ek paket yok)
 - `evren.py`: geniş tarama listeleri (BIST, ABD, DAX, forex) ve Binance coin listesi
+- `islem_plani.py`: işlem planı hesapları, geçmiş isabet, grafik (quickchart.io)
 - `kasa.py`: kendi işlem kayıtların ve kâr/zarar (`islemler.json`, repoya girmez)
 - `gostergeler.py`: SMA, EMA, RSI, MACD, ATR, ADX
 - `kripto_test.py`, `forex_test.py`, `vade_test.py`, `kaldirac_test.py`, `backtest.py`: geçmiş testler (Mac'te; pandas/yfinance gerekir)
