@@ -53,7 +53,7 @@ import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "7.1"
+SURUM = "7.2"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -807,6 +807,61 @@ def aktif_pairs(pairs: list[str]) -> list[str]:
     return list(dict.fromkeys(pairs + durum_oku().get("_izle", [])))
 
 
+# ================================================================ kaldıraç hesaplayıcı (20x / 50x dahil)
+
+KALDIRAC_TEST_NOTU = {
+    # yeni_kural_test.py + kaldirac_test.py (2026-12, 9 coin, 4 kural, 2019–26 dönemleri)
+    3: "Testte bazı coin/dönemlerde kâr, bazılarında −%90+ ve likidasyon.",
+    5: "Testte coinlerin çoğunda en az bir dönemde hesap sıfırlandı.",
+    10: "Testte neredeyse her coin ve kuralda hesap sıfırlandı.",
+    20: "Testte 9 coinin, 4 kuralın ve tüm dönemlerin hepsinde hesap sıfırlandı.",
+    50: "Testte hepsinde sıfırlandı; birkaç dönemdeki büyük kâr şanstı, sonraki dönem sıfırlandı.",
+}
+
+
+def kaldirac_hesap_mesaji(sembol: str, x: float) -> str:
+    sembol = sembol.upper().replace("/", "")
+    try:
+        if kripto_mu(sembol):
+            m = kapanmis(kaynaklar.binance_mumlar(coin_adi(sembol), "1d", limit=400), "1d")
+        else:
+            m = kapanmis(yahoo(sembol, "1d", "2y"), "1d")
+    except Exception as e:
+        return f"❗ {sembol}: veri alınamadı ({type(e).__name__})."
+    son_yil = m[-365:] if kripto_mu(sembol) else m[-252:]
+    f = m[-1]["c"]
+    esik = max(1 / x - strateji.BAKIM_TEMINATI, 0.001)  # bu kadar ters hareket = likidasyon
+    long_gun = sum(1 for a, b in zip(son_yil, son_yil[1:]) if b["l"] / a["c"] - 1 <= -esik)
+    short_gun = sum(1 for a, b in zip(son_yil, son_yil[1:]) if b["h"] / a["c"] - 1 >= esik)
+    gun_hareket = sorted(abs(b["c"] / a["c"] - 1) for a, b in zip(son_yil, son_yil[1:]))
+    medyan = gun_hareket[len(gun_hareket) // 2]
+    lk_long = strateji.likidasyon_fiyati(f, x, 1)
+    lk_short = strateji.likidasyon_fiyati(f, x, -1)
+    teminat_100 = 100.0
+    sat = [f"⚡ {sembol} — {x:g}x kaldıraç hesabı (fiyat {fy(sembol, f)})", "",
+           f"Fiyat sana karşı %{esik * 100:.1f} giderse hesap SIFIRLANIR (likidasyon).",
+           f"  LONG likidasyon ≈ {fy(sembol, lk_long)} • SHORT likidasyon ≈ {fy(sembol, lk_short)}",
+           f"Bu coinin/sembolün tipik günlük hareketi: %{medyan * 100:.1f}",
+           f"Son 1 yılda gün içinde bu kadar düşüş: {long_gun} gün • yükseliş: {short_gun} gün",
+           "",
+           f"100$ teminatla: pozisyon {teminat_100 * x:,.0f}$. Fiyat %1 lehine → +{x:g}$, %1 aleyhine → −{x:g}$.",
+           f"Vadeli fonlama ve komisyon da {x:g} kat: işlem başı ~%{0.05 * x:.1f} komisyon (giriş+çıkış ~%{0.1 * x:.1f})."]
+    if lk_long and x > 1:
+        stop_max = esik * 0.5
+        sat.append(f"Likidasyondan önce çıkmak için stop en fazla %{stop_max * 100:.1f} uzakta olmalı; "
+                   "bu mesafe normal günlük dalgalanmanın içinde kalır.")
+    yakin = min((k for k in KALDIRAC_TEST_NOTU if k >= x), default=50)
+    sat += ["", "📉 " + KALDIRAC_TEST_NOTU[yakin] if x > 1 else "1x: likidasyon yok (spot).",
+            f"Botun bu sembol için kaldıraç tavanı {format(oto_tavan_al(sembol), 'g')}x; bugünkü önerisi "
+            f"/detay {sembol} → 🎯 satırında (genelde 1x'in altında).",
+            "Bot işlem açmaz; yatırım tavsiyesi değildir."]
+    return "\n".join(sat)
+
+
+def oto_tavan_al(sembol: str) -> float:
+    return strateji.OTO_KALDIRAC[tur(sembol)]["tavan"]
+
+
 # ================================================================ net sinyal, karne, rapor, otomatik yorum
 
 def sinyal_tablosu(son_sonuc: list[dict]) -> str:
@@ -824,9 +879,16 @@ def sinyal_tablosu(son_sonuc: list[dict]) -> str:
         u, o = s_["vadeler"]["uzun"], s_["vadeler"]["orta"]
         z = son_degisim.get((s_["pair"], "uzun"))
         ek = f" • {z:%d.%m}'den beri" if z else ""
+        if u["durum"] == "NAKİT" and tur(s_["pair"]) != "forex" and u.get("sma200"):
+            uzak = s_["fiyat"] / u["sma200"] - 1
+            if uzak < 0:
+                ek += f" • 🔻 düşüş trendi, ortalamanın %{-uzak * 100:.0f} altında"
+            elif u.get("bekle_zirve"):
+                ek += f" • yeniden giriş > {fy(s_['pair'], u['bekle_zirve'])}"
         orta = "" if o["durum"] == u["durum"] else f" ({etiket[o['durum']].split()[0]} orta)"
         sat.append(f"{etiket[u['durum']]:12} {s_['pair']}{orta}{ek}")
     sat += ["", "AL/TUT: kural alımda • BEKLE: alım yok, elindeyse kural çık der",
+            "🔻 Düşüş trendinde kural alım yapmaz; testte short eklemek çoğu coinde zarar ettirdi.",
             "Forex bilgi amaçlı • Borsa risk göstergesi • Ayrıntı: 🔍 Detay"]
     return "\n".join(sat)
 
@@ -1147,7 +1209,7 @@ MENU_KOMUTLARI = [
     ("izle", "Sembolü ana listeye ekle"), ("izlenenler", "Eklenen semboller"), ("haber", "Haberler"),
     ("siyaset", "ABD siyasetçi işlemleri"), ("yz", "Yapay zekâya sor"), ("piyasa", "Yapay zekâ piyasa özeti"),
     ("kasa", "Kasam, kâr/zarar"), ("islemler", "İşlem kayıtlarım"), ("alarmlar", "Fiyat alarmları"),
-    ("alarm", "Alarm kur"), ("son", "Son sinyaller"), ("kaldirac", "Kaldıraç testi"), ("vade", "Vade bildirimleri"),
+    ("alarm", "Alarm kur"), ("son", "Son sinyaller"), ("kaldirac", "Kaldıraç hesabı (20x, 50x)"), ("vade", "Vade bildirimleri"),
     ("anahtar", "Yapay zekâ anahtarı ekle"), ("yzsec", "Yapay zekâ seç"), ("yedek", "Yedek al"), ("saglik", "Bot sağlık durumu"), ("guncelle", "Botu güncelle"), ("yardim", "Yardım"),
 ]
 
@@ -1175,7 +1237,7 @@ def sembol_dugmeleri(komut: str, pairs: list[str]) -> dict:
 
 
 DIGER_DUGMELER = satir_dugmeler([
-    ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç", "/kaldirac"),
+    ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç hesabı", "/kaldirac"),
     ("⏱ Vade bildirimleri", "/vade"), ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"),
     ("➕ Alarm kur", "/alarm"), ("💵 Sermaye gir", "/nakit"), ("🏛 Siyaset", "/siyaset"),
     ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı ekle", "/anahtar"), ("❓ Yardım", "/yardim")], 3)
@@ -1479,6 +1541,7 @@ KALDIRAC_BILGI = (
     "• 2x: ETH'de getiri arttı, SOL 2024–26'da azaldı; düşüş %32–86\n"
     "• 3x: SOL'de hesap sıfırlandı, BTC'de düşüş %96\n"
     "• 5x: 3 coinde de hesap sıfırlandı\n"
+    "• 10x / 20x / 50x: 9 coin, 4 kural, tüm dönemlerde hesap sıfırlandı\n"
     "• Bot önerisi (oto): ort. 0.3–1.2x seçti, hiç likidasyon yok, düşüş\n"
     "  genelde azaldı ama getiri de bazen azaldı. Kâr artırıcı değil, risk freni.\n\n"
     "Borsa/emtia uzun vade (BIST100, DAX, S&P500, Nasdaq, altın):\n"
@@ -1523,7 +1586,7 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/yedek — kayıtları dosya olarak gönder (pazar günleri otomatik)\n"
           "/geriyukle — yedek dosyasını açıklamaya bunu yazarak gönder\n"
           "/saglik — bot sağlık durumu\n\n"
-          "/kaldirac — kaldıraç testi ve botun x hesabı\n"
+          "/kaldirac BTC 20 — 20x/50x dahil kaldıraç hesabı, likidasyon fiyatı\n"
           "/vade — vadeler ve bildirim ayarı\n"
           "/kapat kisa • /ac kisa — vade bildirimini kapat/aç\n"
           "/guncelle — GitHub'dan güncelle ve yeniden başlat\n"
@@ -1575,7 +1638,18 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
     elif ad == "/son":
         tg.gonder(son_sinyaller())
     elif ad in ("/kaldirac", "/risk"):
-        tg.gonder(KALDIRAC_BILGI)
+        parca = arg.replace("x", " ").replace("X", " ").split()
+        if len(parca) >= 2:
+            try:
+                tg.gonder(kaldirac_hesap_mesaji(parca[0], float(parca[1])))
+            except ValueError:
+                tg.gonder("Kullanım: /kaldirac BTC 20")
+        elif len(parca) == 1:
+            tg.gonder(f"⚡ {parca[0].upper()} için kaç x?", satir_dugmeler(
+                [(f"{k}x", f"/kaldirac {parca[0].upper()} {k}") for k in (2, 3, 5, 10, 20, 50)], 3))
+        else:
+            tg.gonder(KALDIRAC_BILGI + "\n\n🧮 Hesaplayıcı: sembol seç ya da yaz: /kaldirac BTC 20",
+                      sembol_dugmeleri("/kaldirac", pairs))
     elif ad == "/vade":
         sessiz = sessiz_vadeler()
         tg.gonder(vade_mesaji(), satir_dugmeler(

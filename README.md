@@ -26,6 +26,8 @@ Forex kuralı (SMA20/50 + ADX + SMA200 + MACD) tüm vadelerde **bilgi amaçlıd�
 | BTC/ETH/SOL | hepsi kârlı, düşüş %18–58 | ETH'de arttı, SOL 2024–26'da azaldı; düşüş %32–86 | SOL'de hesap sıfırlandı | 3 coinde de sıfırlandı | ort. 0,3–1,2x, likidasyon yok, düşüş genelde azaldı, getiri bazen azaldı |
 
 Forex 1x: −%13…+%4. 10x: çoğu paritede −%17…−%84. 30x: −%45…−%100. Oto: avantaj yok.
+
+**Short ve 20x/50x denendi mi?** Evet (`yeni_kural_test.py`): düşüş trendinde short ve 20 günlük kırılım (long+short) kuralları hiçbir zaman tutarlı olmadı; 10x/20x/50x'te 9 coinin hepsinde, her dönemde hesap sıfırlandı. Bu yüzden bot düşüş trendinde "🔻 bekle" der ve yüksek kaldıraç için sinyal değil hesaplayıcı sunar.
 İsabet oranı %20–50; **%100'e yakın başarı oranı olan sistem yok.** Oto kaldıraç kâr artırıcı değil, risk frenidir.
 
 ### Geniş tarama (tüm coinler ve hisseler)
@@ -51,7 +53,7 @@ Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber,
 | `/karne` | canlı sinyal karnesi (botun gönderdiği sinyallerin sonucu) + geçmiş karne düğmesi |
 | `/rapor` | haftalık rapor: 7 günlük değişim, haftanın sinyalleri, karne, kasa (pazar otomatik) |
 | `/yzkur` | ücretsiz yapay zekâ (Gemini) kurulumu |
-| `/kaldirac` | kaldıraç testi özeti |
+| `/kaldirac`, `/kaldirac BTC 20` | kaldıraç testi özeti; 2x–50x hesaplayıcı: likidasyon fiyatı, kaç % ters harekette hesap sıfırlanır, son 1 yılda bu kaç gün oldu |
 | `/tara` | 21 sembolde (coinler, endeksler, emtia) uzun vade trend taraması |
 | `/nakit 10000 USD` | kendi başlangıç sermayen |
 | `/al BTC 0.01 60000 [2x]`, `/sat ...` | kendi yaptığın işlemi kaydet (fiyat yazmazsan anlık fiyat). Bot işlem **açmaz** |

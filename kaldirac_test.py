@@ -61,8 +61,9 @@ def simule(m: list[dict], poz: list[int], kaldirac_girdi, bas: int, son: int,
         anlik = hesap + (teminat * kaldirac * p * (c / giris - 1) if p else 0)
         tepe = max(tepe, anlik)
         dd = min(dd, anlik / tepe - 1) if tepe > 0 else -1
-        if hesap <= 0.001:
+        if hesap <= 0.001 or anlik <= 0:  # aşırı kaldıraçta masraflar teminatı aşabilir: hesap sıfırdır
             hesap, anlik = 0.0, 0.0
+            dd = -1.0
             break
         hedef = poz[i]
         if hedef != p:
@@ -79,8 +80,9 @@ def simule(m: list[dict], poz: list[int], kaldirac_girdi, bas: int, son: int,
                 teminat = hesap
                 hesap -= teminat * kaldirac * (komisyon + spread / 2)
                 p, giris = hedef, c
-    if p != 0:  # dönem sonu: açık pozisyonu kapat
+    if p != 0 and hesap > 0:  # dönem sonu: açık pozisyonu kapat
         hesap += teminat * kaldirac * p * (m[son - 1]["c"] / giris - 1)
+    hesap = max(hesap, 0.0)
     return {"toplam": hesap - 1, "dd": dd, "islem": islem, "likidasyon": likidasyon,
             "isabet": kazanan / max(islem - likidasyon, 1),
             "ort_k": sum(ort_k) / len(ort_k) if ort_k else kaldirac}
