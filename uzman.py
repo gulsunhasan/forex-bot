@@ -228,10 +228,40 @@ def analiz(gunluk: list[dict], dort: list[dict], saatlik: list[dict]) -> dict:
         senaryo = {"yon": egilim, "giris": fiyat, "stop": stop_seviye, "hedef1": hedef1, "hedef2": hedef2,
                    "risk_yuzde": risk / fiyat, "rr1": abs(hedef1 - fiyat) / risk if risk else 0,
                    "rr2": abs(hedef2 - fiyat) / risk if risk else 0}
+    senaryolar = {"long": yon_senaryosu(1, fiyat, destek, direnc, atr4, egilim == 1),
+                  "short": yon_senaryosu(-1, fiyat, destek, direnc, atr4, egilim == -1)}
     return {"fiyat": fiyat, "gunluk": tg, "dort": t4, "saatlik": t1, "uyum": uyum, "egilim": egilim,
+            "senaryolar": senaryolar,
             "destek": destek, "direnc": direnc, "pivot": pivotlar(gunluk), "fib": fibonacci(dort, t4["yon"]),
             "mum4": mum_formasyonu(dort), "mum1g": mum_formasyonu(gunluk), "uyumsuzluk": rsi_uyumsuzluk(dort),
             "atr4": atr4, "yuvarlak": yuvarlak_rakam(fiyat), "senaryo": senaryo}
+
+
+def yon_senaryosu(yon: int, fiyat: float, destek: list, direnc: list, atr4: float, aktif: bool) -> dict:
+    """Her zaman iki yön için senaryo (profesyonel 'iki taraflı plan').
+    aktif: zaman dilimleri bu yönde uyumlu → giriş şimdi. Değilse giriş = tetik seviyesi
+    (long: ilk direncin üstünde 4s kapanış; short: ilk desteğin altında 4s kapanış)."""
+    if yon == 1:
+        tetik = None if aktif or not direnc else direnc[0][0]
+        giris = fiyat if tetik is None else max(tetik, fiyat)
+        guclu = [b for b in destek if b[1] >= 2] or destek
+        yapi_stop = (guclu[0][0] - 0.25 * atr4) if guclu else giris - 1.5 * atr4
+        stop = min(yapi_stop, giris - atr4)
+        seviyeler = [b[0] for b in direnc]
+    else:
+        tetik = None if aktif or not destek else destek[0][0]
+        giris = fiyat if tetik is None else min(tetik, fiyat)
+        guclu = [b for b in direnc if b[1] >= 2] or direnc
+        yapi_stop = (guclu[0][0] + 0.25 * atr4) if guclu else giris + 1.5 * atr4
+        stop = max(yapi_stop, giris + atr4)
+        seviyeler = [b[0] for b in destek]
+    risk = abs(giris - stop)
+    uygun = [lv for lv in seviyeler if (lv - giris) * yon >= risk]
+    hedef1 = uygun[0] if uygun else giris + yon * 1.5 * risk
+    hedef2 = giris + yon * max(2 * risk, abs(hedef1 - giris) * 1.5)
+    return {"yon": yon, "aktif": aktif, "tetik": tetik, "giris": giris, "stop": stop, "hedef1": hedef1,
+            "hedef2": hedef2, "risk_yuzde": risk / giris if giris else 0,
+            "rr1": abs(hedef1 - giris) / risk if risk else 0, "rr2": abs(hedef2 - giris) / risk if risk else 0}
 
 
 def egilim_serisi(m: list[dict]) -> list[int]:
