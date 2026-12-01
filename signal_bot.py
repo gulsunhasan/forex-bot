@@ -54,10 +54,13 @@ import kasa  # noqa: E402
 import kaynaklar  # noqa: E402
 import strateji  # noqa: E402
 import grafik  # noqa: E402
+import portfoy  # noqa: E402
+import duyarlilik  # noqa: E402
+import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "9.1"
+SURUM = "9.2"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -1803,6 +1806,207 @@ HABER_BASLIK = {"global": "🌍 Global piyasa haberleri", "turkiye": "🇹🇷 T
                 "siyaset": "🏛 ABD siyasetçi hisse işlemleri (haberler, son 14 gün)"}
 
 
+# ================================================================ sanal portföy, stop hatırlatıcı, taze AL, duyarlılık
+
+TAZE_SAATLER = (12, 16, 20)   # tüm piyasada yeni AL taraması (09:00 geniş özetine ek)
+STOP_YAKIN = 0.03             # fiyat stopa %3'ten yakınsa uyar
+_TAZE_KILIT = threading.Lock()
+
+
+def sanal_sinyaller(son_sonuc: list[dict]) -> list[dict]:
+    out = []
+    for s_ in son_sonuc:
+        if "hata" in s_ or tur(s_["pair"]) == "forex":
+            continue
+        for vade in ("orta", "uzun"):
+            a = s_["vadeler"][vade]
+            out.append({"sembol": s_["pair"], "vade": vade, "durum": a["durum"], "fiyat": s_["fiyat"],
+                        "stop": a.get("stop"), "gun": a.get("gun")})
+    return out
+
+
+def sanal_guncelle(tg, son_sonuc: list[dict]) -> None:
+    try:
+        olaylar = portfoy.guncelle(sanal_sinyaller(son_sonuc))
+    except Exception as e:
+        print(f"  sanal portföy hatası: {type(e).__name__}")
+        return
+    if olaylar:
+        tg.gonder("📒 Sanal portföy (gerçek para yok)\n" + "\n".join(olaylar) + "\nAyrıntı: /sanal")
+
+
+def sanal_fiyatlar(son_sonuc: list[dict]) -> dict[str, float]:
+    return {s_["pair"]: s_["fiyat"] for s_ in son_sonuc if "hata" not in s_}
+
+
+def _acik_longlar() -> dict[str, dict]:
+    poz, _ = kasa.pozisyonlar(kasa.yukle()["islemler"])
+    return {k: v for k, v in poz.items() if v["miktar"] > 0}
+
+
+def stop_durumlari(son_sonuc: list[dict]) -> list[dict]:
+    """Kasadaki açık LONG işlemler için kuralın güncel stopları ve uyarı seviyesi."""
+    longlar = _acik_longlar()
+    if not longlar:
+        return []
+    harita = {s_["pair"]: s_ for s_ in son_sonuc if "hata" not in s_}
+    out = []
+    for sembol, p in longlar.items():
+        a = harita.get(sembol)
+        if a is None:
+            try:
+                a = analiz(sembol)
+            except Exception:
+                out.append({"sembol": sembol, "hata": True, **p})
+                continue
+        if tur(sembol) == "forex":
+            continue
+        u, o = a["vadeler"]["uzun"], a["vadeler"]["orta"]
+        f = a["fiyat"]
+        stoplar = [x["stop"] for x in (u, o) if x["durum"] == "LONG" and x.get("stop")]
+        aktif_stop = max(stoplar) if stoplar else None
+        seviye = "tamam"
+        if u["durum"] != "LONG" and o["durum"] != "LONG":
+            seviye = "cik"
+        elif aktif_stop and f <= aktif_stop:
+            seviye = "altinda"
+        elif aktif_stop and (f - aktif_stop) / f <= STOP_YAKIN:
+            seviye = "yakin"
+        liq = strateji.likidasyon_fiyati(p["ort"], p.get("kaldirac", 1.0)) if p.get("kaldirac", 1.0) > 1 else None
+        out.append({"sembol": sembol, "fiyat": f, "ort": p["ort"], "miktar": p["miktar"], "kaldirac": p.get("kaldirac", 1.0),
+                    "uzun": u, "orta": o, "stop": aktif_stop, "seviye": seviye, "liq": liq})
+    return out
+
+
+def stop_mesaji(son_sonuc: list[dict]) -> str:
+    durumlar = stop_durumlari(son_sonuc)
+    if not durumlar:
+        return ("🛑 Stop hatırlatıcı: kayıtlı açık LONG işlemin yok.\n"
+                "İşleme girince kaydet, bot her gün stopunu hatırlatsın: /al BTC 0.01 60000 (kaldıraçlıysa sonuna 5x)")
+    sat = [f"🛑 STOPLARIM — {datetime.now():%d.%m %H:%M}", "Kayıtlı LONG işlemlerin için kuralın güncel stopları:", ""]
+    ikon = {"tamam": "🟢", "yakin": "⚠️", "altinda": "🔴", "cik": "🔴"}
+    for d_ in durumlar:
+        if d_.get("hata"):
+            sat.append(f"❗ {d_['sembol']}: veri alınamadı")
+            continue
+        f, ort, k = d_["fiyat"], d_["ort"], d_["kaldirac"]
+        kz = (f / ort - 1) * k
+        fx = lambda y: fy(d_["sembol"], y)
+        sat.append(f"{ikon[d_['seviye']]} {d_['sembol']} • giriş {fx(ort)} → şimdi {fx(f)} ({kz * 100:+.1f}%"
+                   + (f", {k:g}x" if k > 1 else "") + ")")
+        for vade in ("uzun", "orta"):
+            v = d_[vade]
+            if v["durum"] == "LONG" and v.get("stop"):
+                sat.append(f"   {strateji.VADE_AD[vade]}: STOP {fx(v['stop'])} (fiyatın %{(f - v['stop']) / f * 100:.1f} altı)")
+            else:
+                sat.append(f"   {strateji.VADE_AD[vade]}: kural ÇIK / BEKLE diyor")
+        if d_["seviye"] == "cik":
+            sat.append("   🔴 Kural iki vadede de ÇIK diyor: kurala göre bu LONG'u kapat.")
+        elif d_["seviye"] == "altinda":
+            sat.append("   🔴 Fiyat stopun altında: kurala göre SAT (zararı büyütme).")
+        elif d_["seviye"] == "yakin":
+            sat.append(f"   ⚠️ Fiyat stopa %{STOP_YAKIN * 100:.0f}'ten yakın: stop emrin borsada duruyor mu kontrol et.")
+        else:
+            sat.append("   👉 Borsadaki stop emrini en yakın stopa (yukarıdaki en yüksek) taşı.")
+        if d_["liq"]:
+            once = d_["stop"] and d_["liq"] >= d_["stop"]
+            sat.append(f"   💀 Likidasyon ≈ {fx(d_['liq'])}" + (" — STOPTAN ÖNCE geliyor, kaldıracı düşür!" if once else ""))
+    sat += ["", "Stop kuralı: zirveden orta vade %10, uzun vade %15 aşağısı; fiyat yükseldikçe yükselir, asla inmez.",
+            "İşlemi kapattıysan kaydet: /sat BTC 0.01 65000"]
+    return "\n".join(sat)
+
+
+def stop_uyarilari(tg, son_sonuc: list[dict]) -> None:
+    """Fiyat stopa yaklaşınca / altına inince / kural ÇIK deyince (günde bir kez her seviye) uyarır."""
+    try:
+        durumlar = [d_ for d_ in stop_durumlari(son_sonuc) if not d_.get("hata") and d_["seviye"] != "tamam"]
+    except Exception as e:
+        print(f"  stop uyarı hatası: {type(e).__name__}")
+        return
+    if not durumlar:
+        return
+    bugun = datetime.now().strftime("%Y-%m-%d")
+    d = durum_oku()
+    gonderilen = d.get("_stop_uyari", {})
+    yeni = [x for x in durumlar if gonderilen.get(x["sembol"]) != f"{bugun}|{x['seviye']}"]
+    for x in yeni:
+        gonderilen[x["sembol"]] = f"{bugun}|{x['seviye']}"
+    d["_stop_uyari"] = gonderilen
+    durum_yaz(d)
+    for x in yeni:
+        fx = lambda y: fy(x["sembol"], y)
+        if x["seviye"] == "cik":
+            tg.gonder(f"🔴 SAT — {x['sembol']} LONG\nKural iki vadede de ÇIK diyor. Fiyat {fx(x['fiyat'])}.\n"
+                      "Kurala göre pozisyonu kapat. Kapattıysan kaydet: /sat")
+        elif x["seviye"] == "altinda":
+            tg.gonder(f"🔴 STOP ALTINDA — {x['sembol']} LONG\nFiyat {fx(x['fiyat'])}, stop {fx(x['stop'])}.\n"
+                      "Kurala göre SAT. Kapattıysan kaydet: /sat")
+        else:
+            tg.gonder(f"⚠️ STOPA YAKIN — {x['sembol']} LONG\nFiyat {fx(x['fiyat'])}, stop {fx(x['stop'])} "
+                      f"(%{(x['fiyat'] - x['stop']) / x['fiyat'] * 100:.1f} kaldı). Stop emrin borsada duruyor mu?")
+
+
+def taze_al_kontrol(tg) -> None:
+    """Tüm piyasayı tarar; son taramadan beri AL'a dönenleri bildirir (ilk tarama sessiz)."""
+    if not _TAZE_KILIT.acquire(blocking=False):
+        return
+    try:
+        sonuc = tum_piyasa_tara(zorla=True)
+        yeni_durum = {g_: {ad: {"orta": v["orta"], "uzun": v["uzun"]} for ad, v in liste.items()}
+                      for g_, liste in sonuc.items()}
+        d = durum_oku()
+        onceki = d.get("_taze", {})
+        d["_taze"] = yeni_durum
+        durum_yaz(d)
+        if not onceki:
+            return
+        bulunan = []
+        for g_, liste in sonuc.items():
+            for ad, v in liste.items():
+                e = onceki.get(g_, {}).get(ad)
+                if not e:
+                    continue
+                for vade in ("uzun", "orta"):
+                    det = v.get(f"{vade}_d") or {}
+                    if v[vade] == "LONG" and e[vade] != "LONG" and det.get("stop"):
+                        bulunan.append((g_, ad, vade, v, det))
+        if not bulunan:
+            return
+        bulunan.sort(key=lambda t: (t[0] != "kripto", t[2] != "uzun"))
+        sat = [f"🆕 TAZE AL SİNYALLERİ — {datetime.now():%d.%m %H:%M} (tüm piyasa)", ""]
+        for g_, ad, vade, v, det in bulunan[:15]:
+            f, stop = v["fiyat"], det["stop"]
+            risk = (f - stop) / f
+            en_fazla = 0.02 / risk if risk > 0 else 0
+            sat.append(f"🟢 {ad}{' ⚠️' if v.get('izlemede') else ''} • {strateji.VADE_AD[vade].lower()} • AL ~{kasa.sayi(f)} "
+                       f"• STOP {kasa.sayi(stop)} (−%{risk * 100:.0f})")
+            boyut = (f"%2 risk için en çok {en_fazla:.1f}x" if en_fazla >= 1
+                     else f"%2 risk için kaldıraçsız, sermayenin %{en_fazla * 100:.0f}'i ile")
+            sat.append(f"   5x'te stopta hesap −%{min(risk * 5, 1) * 100:.0f} • 10x+ stoptan önce likide • {boyut}")
+        if len(bulunan) > 15:
+            sat.append(f"(+{len(bulunan) - 15} sinyal daha: /canli tum)")
+        sat += ["", "Altcoinlerde test yok (altcoin testi 10/15 kârlı, düşüşler %55–100) • hisselerde risk göstergesi.",
+                "Ayrıntı ve LONG talimatı: /canli tum • SAT bildirimi için 👁 İzle"]
+        secenek = []
+        for g_, ad, vade, v, det in bulunan[:4]:
+            tam = ad if v.get("kripto") else v.get("sembol", ad)
+            secenek += [(f"📈 {ad} grafik", f"/grafik {tam} {vade}"), (f"👁 {ad} izle", f"/izle {tam}")]
+        tg.gonder("\n".join(sat), satir_dugmeler(secenek, 2))
+    except Exception as e:
+        print(f"  taze AL hatası: {type(e).__name__}: {str(e)[:120]}")
+    finally:
+        _TAZE_KILIT.release()
+
+
+def duyarlilik_mesaji() -> str:
+    vix = None
+    try:
+        vix = yahoo("^VIX", "1d", "1mo")[-1]["c"]
+    except Exception:
+        pass
+    return duyarlilik.mesaj(vix)
+
+
 HABER_GRUPLARI = {
     "investing": ("📊 Investing.com (Türkçe)", ["inv_tr_ekonomi", "inv_tr_doviz", "inv_tr_kripto", "inv_tr_borsa"]),
     "kripto": ("₿ Kripto (Investing, CoinDesk, Cointelegraph)", ["inv_tr_kripto", "inv_kripto", "coindesk", "cointelegraph"]),
@@ -1902,15 +2106,15 @@ BUTON_KOMUT = {
     "🔎 Tara": "/tara", "📰 Haber": "/haber", "🏛 Siyaset": "/siyaset", "🤖 Yapay zekâ": "/yz",
     "🌍 Piyasa özeti": "/piyasa", "📋 Karne": "/karne", "🗓 Rapor": "/rapor", "💼 Kasa": "/kasa",
     "⏰ Alarmlar": "/alarmlar", "🩺 Sağlık": "/saglik", "☰ Diğer": "/menu",
-    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🎯 Canlı fırsat": "/canli", "📈 Grafik": "/grafik", "🌐 Tüm piyasa": "/canli tum", "🧠 Uzman analizi": "/uzman", "🔬 Araştırma": "/arastir",
+    "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🎯 Canlı fırsat": "/canli", "📈 Grafik": "/grafik", "📒 Sanal portföy": "/sanal", "🛑 Stoplarım": "/stop", "🌡 Duyarlılık": "/duyarlilik", "🆕 Taze AL": "/taze", "🌐 Tüm piyasa": "/canli tum", "🧠 Uzman analizi": "/uzman", "🔬 Araştırma": "/arastir",
 }
 ANA_KLAVYE = {"keyboard": [["🎯 Canlı fırsat", "🔬 Araştırma", "🧠 Uzman analizi", "⚡ İşlem planı"], ["🔥 Fırsatlar", "🚦 Sinyaller", "📊 Durum", "🔍 Detay"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
                            ["🤖 Yapay zekâ", "🌍 Piyasa özeti", "📋 Karne"], ["🗓 Rapor", "💼 Kasa", "⏰ Alarmlar"],
-                           ["🌐 Tüm piyasa", "📈 Grafik", "🩺 Sağlık", "☰ Diğer"]],
+                           ["🌐 Tüm piyasa", "📈 Grafik", "🩺 Sağlık", "☰ Diğer"], ["📒 Sanal portföy", "🛑 Stoplarım", "🌡 Duyarlılık", "🆕 Taze AL"]],
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("menu", "Ana menü ve düğmeler"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
     ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
     ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
@@ -2299,6 +2503,10 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/canli — canlı fırsat: AL, STOP, kaldıraç 1x–100x • /canli tum — tüm coin ve hisseler\n"
           "/grafik ETH — kural grafiği (mum, ortalama, geçmiş AL/SAT, stop)\n"
           "/habernabzi — önemli haber bildirimleri (Investing.com, CoinDesk, CNBC...)\n"
+          "/sanal — sanal portföy: bot sinyallerine sanal parayla girer/çıkar, kaldıraç karşılaştırması\n"
+          "/stop — kayıtlı LONG işlemlerinin güncel stopları (her sabah + stopa yaklaşınca uyarı)\n"
+          "/duyarlilik — Korku/Açgözlülük, BTC hakimiyeti, fonlama, VIX\n"
+          "/taze — tüm piyasada yeni AL'a dönenler (otomatik: 12, 16, 20)\n"
           "/firsat — günün en çok yükselen/düşen coinleri\n"
           "/sinyal — net AL / BEKLE tablosu\n"
           "/karne — sinyal karnesi (canlı + geçmiş)\n"
@@ -2503,6 +2711,28 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
                 tg.gonder("Diğer seçenekler:", satir_dugmeler([(f"📈 {strateji.VADE_AD[diger]}", f"/grafik {sembol_} {diger}"),
                                                               (f"⚡ {sembol_} planı", f"/plan {sembol_}"),
                                                               (f"🔍 {sembol_} detay", f"/detay {sembol_}")], 3))
+    elif ad in ("/sanal", "/portfoy", "/portföy"):
+        if arg.lower().startswith("sifirla") or arg.lower().startswith("sıfırla"):
+            try:
+                tutar = float(arg.split()[1]) if len(arg.split()) > 1 else portfoy.BASLANGIC
+            except ValueError:
+                tutar = portfoy.BASLANGIC
+            portfoy.sifirla(tutar)
+            tg.gonder(f"📒 Sanal portföy sıfırlandı: {tutar:,.0f}$. Bot bundan sonraki her yeni AL sinyaline girecek.")
+        else:
+            if not son_sonuc:
+                son_sonuc = hepsini_analiz_et(pairs)
+            tg.gonder(portfoy.rapor(sanal_fiyatlar(son_sonuc)))
+    elif ad in ("/stop", "/stoplar", "/stoplarim", "/stoplarım"):
+        if not son_sonuc:
+            son_sonuc = hepsini_analiz_et(pairs)
+        tg.gonder(stop_mesaji(son_sonuc))
+    elif ad in ("/duyarlilik", "/duyarlılık", "/korku"):
+        tg.gonder(duyarlilik_mesaji())
+    elif ad in ("/taze", "/yenial"):
+        tg.gonder("⏳ Tüm piyasa taranıyor, yeni AL'a dönenler aranıyor (1–2 dk)...")
+        taze_al_kontrol(tg)
+        tg.gonder("Tarama bitti. Yeni AL yoksa mesaj gelmez; ilk taramada sadece kayıt alınır. Tüm liste: /canli tum")
     elif ad in ("/habernabzi", "/habernabzı"):
         d_ = durum_oku()
         if arg.lower().startswith("kapat"):
@@ -2627,6 +2857,8 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     son_kontrol = son_alarm = son_haber = time.time()
     son_uzman = time.time() - UZMAN_SN + 300  # ilk uzman kontrolü açılıştan 5 dk sonra
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
+    son_taze = (datetime.now().date(), datetime.now().hour)  # açılış saatinde tarama yapma
+    sanal_guncelle(tg, son_sonuc)
     while True:
         try:
             for k in tg.komutlari_al(bekle=50):
@@ -2634,6 +2866,8 @@ def calis(pairs: list[str], tg: Telegram) -> None:
             if time.time() - son_kontrol >= KONTROL_SN:
                 son_sonuc = kontrol(aktif_pairs(pairs), tg)
                 son_kontrol = time.time()
+                sanal_guncelle(tg, son_sonuc)
+                stop_uyarilari(tg, son_sonuc)
             if time.time() - son_haber >= HABER_SN:
                 try:
                     haber_nabzi(tg)
@@ -2648,8 +2882,16 @@ def calis(pairs: list[str], tg: Telegram) -> None:
                 uzman_alarm(tg, aktif_pairs(pairs))
                 son_uzman = time.time()
             simdi = datetime.now()
+            if simdi.hour in TAZE_SAATLER and son_taze != (simdi.date(), simdi.hour):
+                son_taze = (simdi.date(), simdi.hour)
+                threading.Thread(target=taze_al_kontrol, args=(tg,), daemon=True).start()
             if simdi.hour >= OZET_SAATI and son_ozet_gunu != simdi.date():
                 tg.gonder("☀️ Günlük özet\n" + durum_tablosu(son_sonuc))
+                ek = [x for x in (duyarlilik.kisa_ozet(), portfoy.kisa_ozet(sanal_fiyatlar(son_sonuc))) if x]
+                if ek:
+                    tg.gonder("\n".join(ek))
+                if _acik_longlar():
+                    tg.gonder(stop_mesaji(son_sonuc))
                 tg.gonder(haber_mesaji())
                 gunluk_genis_ozet(tg)
                 if yz.aktif() and os.environ.get("YZ_GUNLUK") == "1":
