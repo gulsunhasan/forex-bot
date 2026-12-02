@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "10.4"
+SURUM = "10.5"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -72,6 +72,7 @@ VARSAYILAN_FOREX = "EURUSD,GBPUSD,USDJPY,AUDUSD,USDCAD,USDCHF,USDTRY,EURTRY"
 VARSAYILAN_ENDEKS = "BIST100,DAX,SP500,NASDAQ,ALTIN"
 KONTROL_SN = 15 * 60          # 15 dakikada bir veri kontrolü
 OZET_SAATI = 9                # her gün 09:00 özet
+AKSAM_SAATI = 21              # her gün 21:00 akşam özeti (yalnızca sahibe; /aksamozet ile aç/kapat)
 RISK = 0.01                   # işlem başı risk: hesabın %1'i
 RISK_TXT = f"%{RISK * 100:g}"
 UZMAN_SN = 60 * 60            # uzman alarmı ve senaryo takibi saatte bir
@@ -1724,6 +1725,64 @@ def sabah_ozeti(tg, son_sonuc: list[dict], yayin: bool = True) -> None:
         for x in secilen:
             grafik_gonder(tg, x["ad"], x["vade"], x["sembol"], x["kripto"])
     tg.herkese(yolla, "sabah") if yayin else yolla()
+
+
+def aksam_ozeti_metni(son_sonuc: list[dict], simdi: datetime | None = None) -> str:
+    """Akşam özeti: bugün gelen sinyaller, açık işlemlerin durumu, sanal portföy. Yalnızca sahibe (kişisel veri)."""
+    simdi = simdi or datetime.now()
+    sat = [f"🌙 Akşam özeti — {simdi:%d.%m.%Y}", ""]
+    gece = simdi.replace(hour=0, minute=0, second=0, microsecond=0)
+    bugun = [k for k in karne.log_oku(LOG_DOSYASI, gun=1) if k["zaman"] >= gece]
+    if bugun:
+        sat.append(f"📡 Bugün {len(bugun)} yeni sinyal geldi:")
+        for k in bugun[-10:]:
+            vade = strateji.VADE_AD.get(k["vade"], k["vade"]).lower()
+            sat.append(f"   {IKON.get(k['durum'], '•')} {k['zaman']:%H:%M} {k['pair']} {vade}: "
+                       f"{EYLEM.get(k['durum'], k['durum'])} @ {fy(k['pair'], k['fiyat'])}")
+        if len(bugun) > 10:
+            sat.append(f"   … ve {len(bugun) - 10} sinyal daha (/son)")
+    else:
+        sat.append("📡 Bugün yeni sinyal gelmedi. Sakin bir gün.")
+    sat.append("")
+    try:
+        durumlar = stop_durumlari(son_sonuc)
+    except Exception as e:
+        print(f"  akşam özeti stop hatası: {type(e).__name__}")
+        durumlar = None
+    if durumlar is None:
+        sat.append("💼 Açık işlemler: veri alınamadı (/stop ile tekrar dene).")
+    elif not durumlar:
+        sat.append("💼 Açık işlemin yok. İşleme girince kaydet: /al BTC 0.01 60000")
+    else:
+        ikon = {"tamam": "🟢", "yakin": "⚠️", "altinda": "🔴", "cik": "🔴"}
+        sat.append(f"💼 Açık işlemlerin ({len(durumlar)}):")
+        for d_ in durumlar:
+            if d_.get("hata"):
+                sat.append(f"   ❗ {d_['sembol']}: veri alınamadı")
+                continue
+            f, ort, k = d_["fiyat"], d_["ort"], d_["kaldirac"]
+            kz = f" {(f / ort - 1) * k * 100:+.1f}%" if ort else ""
+            dolar = f" ({d_['kz']:+,.2f}$)" if d_.get("kz") is not None else ""
+            sat.append(f"   {ikon.get(d_['seviye'], '•')} {d_['sembol']} şimdi {fy(d_['sembol'], f)}{kz}{dolar}")
+        if any(d_.get("seviye") in ("yakin", "altinda", "cik") for d_ in durumlar if not d_.get("hata")):
+            sat.append("   ⚠️ Stopa yakın ya da stopun altında işlem var → /stop")
+    try:
+        sp = portfoy.kisa_ozet(sanal_fiyatlar(son_sonuc))
+        if sp:
+            sat += ["", sp]
+    except Exception:
+        pass
+    sat += ["", "Yarın 09:00'da sabah özeti gelecek. İyi geceler. 🌙",
+            "Kapatmak için: /aksamozet kapat"]
+    return "\n".join(sat)
+
+
+AKSAM_DUGMELER = [("🛑 Stoplarım", "/stop"), ("📒 Sanal portföy", "/sanal"), ("🕘 Son sinyaller", "/son"),
+                  ("📋 Karne", "/karne"), ("📊 Durum", "/durum")]
+
+
+def aksam_acik_mi() -> bool:
+    return not durum_oku().get("_aksam_kapali")
 
 
 # ================================================================ net sinyal, karne, rapor, otomatik yorum
@@ -3443,7 +3502,7 @@ ANA_KLAVYE = {"keyboard": [["🎯 Fırsatlar", "🧠 Analiz", "⚡ İşlem plan�
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("misafirler", "Misafirler: arkadaşların botu kullansın"), ("elit", "💎 Elit ve 🟢 fırsatlar, fotoğraflı"), ("botportfoy", "Bot portföyü: BTC/ETH/SOL kurala göre"), ("dca", "Haftalık akıllı alım"), ("fonlama", "Fonlama arbitrajı tarayıcısı"), ("firsatkarne", "Elit/fırsat karnesi"), ("takvim", "Önemli veri takvimi"), ("firsatlar", "Fırsatlar: tüm tarama seçenekleri"), ("sabah", "Sabah özeti: günün en iyi 3 fırsatı"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("menu", "Ana menü ve düğmeler"), ("misafirler", "Misafirler: arkadaşların botu kullansın"), ("elit", "💎 Elit ve 🟢 fırsatlar, fotoğraflı"), ("botportfoy", "Bot portföyü: BTC/ETH/SOL kurala göre"), ("dca", "Haftalık akıllı alım"), ("fonlama", "Fonlama arbitrajı tarayıcısı"), ("firsatkarne", "Elit/fırsat karnesi"), ("takvim", "Önemli veri takvimi"), ("firsatlar", "Fırsatlar: tüm tarama seçenekleri"), ("sabah", "Sabah özeti: günün en iyi 3 fırsatı"), ("aksam", "Akşam özeti: bugünün sinyalleri, açık işlemler"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
     ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
     ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
@@ -3489,7 +3548,7 @@ FIRSAT_DUGMELER = satir_dugmeler([
     ("📋 Fırsat karnesi (elit gerçekten iyi mi?)", "/firsatkarne"),
     ("🎯 Canlı fırsat (listem)", "/canli"), ("🌐 Tüm piyasa", "/canli tum"), ("🆕 Taze AL", "/taze"),
     ("🔬 Borsa araştır (DAX/BIST/ABD)", "/arastir"), ("🧠 Uzman taraması", "/uzman tara"), ("🔥 Günün hareketlileri", "/firsat"),
-    ("🔎 Coin tara", "/tara"), ("☀️ Sabah özeti (en iyi 3)", "/sabah")], 1)
+    ("🔎 Coin tara", "/tara"), ("☀️ Sabah özeti (en iyi 3)", "/sabah"), ("🌙 Akşam özeti", "/aksam")], 1)
 
 MISAFIR_MENU = satir_dugmeler([
     ("🚦 Sinyaller", "/sinyal"), ("📊 Durum", "/durum"), ("🔍 Detay", "/detay"),
@@ -4030,7 +4089,7 @@ def yavas_mi(k: list[str]) -> bool:
     ic = k[2:] if k[0] == "__misafir" else k
     if not ic:
         return False
-    if ic[0] in ("/elit", "/fonlama", "/botportfoy", "/dca", "/canli", "/canlı", "/canlifirsat", "/sabah", "/gunaydin", "/rapor", "/firsat", "/fırsat", "/taze", "/haber", "/haberler", "/siyaset", "/piyasa"):
+    if ic[0] in ("/aksam", "/akşam", "/elit", "/fonlama", "/botportfoy", "/dca", "/canli", "/canlı", "/canlifirsat", "/sabah", "/gunaydin", "/rapor", "/firsat", "/fırsat", "/taze", "/haber", "/haberler", "/siyaset", "/piyasa"):
         return True
     return ic[0] in YAVAS_KOMUTLAR and len(ic) > 1
 
@@ -4249,6 +4308,19 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder(fonlama_mesaji())
     elif ad in ("/elit", "/elitfirsat", "/firsatlarim"):
         elit_komutu(tg, son_sonuc)
+    elif ad in ("/aksam", "/akşam"):
+        tg.gonder(aksam_ozeti_metni(son_sonuc or hepsini_analiz_et(pairs)), satir_dugmeler(AKSAM_DUGMELER, 3))
+    elif ad in ("/aksamozet", "/akşamözet"):
+        if arg in ("ac", "aç", "kapat"):
+            d_ = durum_oku()
+            if arg == "kapat":
+                d_["_aksam_kapali"] = True
+            else:
+                d_.pop("_aksam_kapali", None)
+            durum_yaz(d_)
+        tg.gonder(f"🌙 Akşam özeti her gün {AKSAM_SAATI}:00'da: {'AÇIK ✅' if aksam_acik_mi() else 'KAPALI'}",
+                  satir_dugmeler([("Kapat", "/aksamozet kapat") if aksam_acik_mi() else ("Aç", "/aksamozet ac"),
+                                  ("Şimdi göster", "/aksam")], 2))
     elif ad in ("/sabah", "/gunaydin"):
         tg.gonder("☀️ Sabah özeti hazırlanıyor (tüm piyasa taranıyor, 1–3 dk)...")
         sabah_ozeti(tg, son_sonuc or hepsini_analiz_et(pairs), yayin=False)
@@ -4539,6 +4611,7 @@ def zamanli_isler(pairs: list[str], tg: Telegram) -> None:
     son_kontrol = son_alarm = son_haber = son_kap = time.time()
     son_uzman = time.time() - UZMAN_SN + 300  # ilk uzman kontrolü açılıştan 5 dk sonra
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
+    son_aksam_gunu = datetime.now().date() if datetime.now().hour >= AKSAM_SAATI else None  # açılışta yollama
     son_taze = (datetime.now().date(), datetime.now().hour)  # açılış saatinde tarama yapma
     sanal_guncelle(tg, son_sonuc_al())
     while True:
@@ -4592,6 +4665,10 @@ def zamanli_isler(pairs: list[str], tg: Telegram) -> None:
                     tg.gonder(haftalik_rapor(pairs, son_sonuc))
                     tg.gonder(yedek_al(tg, otomatik=True))
                 son_ozet_gunu = simdi.date()
+            if simdi.hour >= AKSAM_SAATI and son_aksam_gunu != simdi.date():
+                son_aksam_gunu = simdi.date()
+                if aksam_acik_mi():
+                    tg.gonder(aksam_ozeti_metni(son_sonuc_al(), simdi), satir_dugmeler(AKSAM_DUGMELER, 3))
         except Exception as e:  # internet kesintisi vb. döngüyü öldürmesin
             print(f"  Zamanlı iş hatası: {type(e).__name__}: {str(e)[:200]}")
             time.sleep(30)
