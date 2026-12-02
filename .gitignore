@@ -11,6 +11,7 @@ islemler.json
 islemler.tmp
 *.bak
 signal_state.tmp
+signal_state.*.tmp
 yedek_son.json
 portfoy.json
 portfoy.tmp

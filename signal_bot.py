@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "10.3"
+SURUM = "10.4"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -1936,6 +1936,26 @@ def anahtar_kaydet(saglayici: str, anahtar: str) -> None:
     env_yaz({ANAHTAR_DEGISKEN[saglayici]: anahtar})
 
 
+def anahtar_bekleniyor() -> bool:
+    """/anahtar akışı sıradaki düz mesajı anahtar olarak mı bekliyor (10 dk içinde)?"""
+    return bool(BEKLEYEN_ANAHTAR.get("saglayici")) and time.time() - BEKLEYEN_ANAHTAR.get("zaman", 0) <= 600
+
+
+def anahtara_benziyor(metin: str) -> bool:
+    """Boşluksuz uzun karakter dizisi (API anahtarı / token gibi): yapay zekâya gönderilmez."""
+    import re
+    return bool(re.fullmatch(r"[A-Za-z0-9_\-\.:]{20,300}", metin.strip().strip('"').strip("'")))
+
+
+def duz_metin_komutu(k: list[str]) -> list[str]:
+    """Sahibin düz mesajı: anahtar bekleniyorsa anahtar akışına, değilse /yz sorusuna çevrilir."""
+    if k[0] != "__metin" or anahtar_bekleniyor() or len(k) < 2:
+        return k
+    if anahtara_benziyor(k[1]):
+        return ["__anahtar_uyari"]
+    return ["/yz", k[1]]
+
+
 def anahtar_metni_isle(tg: Telegram, metin: str, message_id: str) -> None:
     import re
     sag = BEKLEYEN_ANAHTAR.pop("saglayici", None)
@@ -3676,7 +3696,8 @@ def durum_oku() -> dict:
 
 
 def durum_yaz(durum: dict) -> None:
-    gecici = DURUM_DOSYASI.with_suffix(".tmp")  # yarım yazılmış dosya kalmasın
+    # yarım yazılmış dosya kalmasın; iş parçacığı başına ayrı geçici dosya (aynı anda yazan iki iş çakışmasın)
+    gecici = DURUM_DOSYASI.with_suffix(f".{threading.get_ident()}.tmp")
     gecici.write_text(json.dumps(durum, indent=2))
     os.replace(gecici, DURUM_DOSYASI)
 
@@ -4304,6 +4325,10 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder(haftalik_rapor(pairs, son_sonuc))
     elif ad == "__metin":
         anahtar_metni_isle(tg, arg, k[2] if len(k) > 2 else "")
+    elif ad == "__anahtar_uyari":
+        tg.gonder("🔑 Bu bir anahtar/token gibi görünüyor, yapay zekâya göndermedim.\n"
+                  "Anahtar eklemek için önce /anahtar yaz, sonra yapıştır. "
+                  "Yanlışlıkla paylaştıysan mesajı sil.")
     elif ad in ("/anahtar", "/yzkur"):
         metin, dugme = anahtar_menusu(arg)
         tg.gonder(metin, dugme)
@@ -4390,29 +4415,38 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
     return son_sonuc
 
 
-def calis(pairs: list[str], tg: Telegram) -> None:
-    print(f"Sinyal botu v{SURUM} | {', '.join(pairs)} | Telegram: {'açık' if tg.aktif else 'KAPALI'}")
-    tg.bekleyenleri_atla()
-    tg.menu_kur()
-    binance_listesini_yukle()
-    son_sonuc = kontrol(aktif_pairs(pairs), tg)
+# Ana döngü yalnızca Telegram komutlarını dinler; zamanlı işler (fiyat kontrolü, haber, alarm, uzman taraması,
+# sabah özeti) ayrı iş parçacığında çalışır. Böylece uzun bir tarama sürerken de düğmeler hemen cevap verir.
+_SON = {"sonuc": []}  # son kontrol sonucu: iki iş parçacığı da okur/yazar
+
+
+def son_sonuc_al() -> list[dict]:
+    return _SON["sonuc"]
+
+
+def son_sonuc_yaz(sonuc) -> None:
+    if isinstance(sonuc, list):
+        _SON["sonuc"] = sonuc
+
+
+def zamanli_isler(pairs: list[str], tg: Telegram) -> None:
+    """Açılış kontrolü + 'bot başladı' mesajı, sonra sonsuz döngüde zamanı gelen işler."""
+    son_sonuc_yaz(kontrol(aktif_pairs(pairs), tg))
     tg.gonder(f"✅ Sinyal botu v{SURUM} başladı. Yapay zekâ: {yz_adi()}.\n\n"
-              + durum_tablosu(son_sonuc) + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
+              + durum_tablosu(son_sonuc_al()) + "\n\n👇 Alttaki düğmeleri kullanabilirsin.\n"
+              "💬 Soru sormak için düz yaz, yapay zekâ cevaplar.", ANA_KLAVYE)
     son_kontrol = son_alarm = son_haber = son_kap = time.time()
     son_uzman = time.time() - UZMAN_SN + 300  # ilk uzman kontrolü açılıştan 5 dk sonra
     son_ozet_gunu = datetime.now().date() if datetime.now().hour >= OZET_SAATI else None
     son_taze = (datetime.now().date(), datetime.now().hour)  # açılış saatinde tarama yapma
-    sanal_guncelle(tg, son_sonuc)
+    sanal_guncelle(tg, son_sonuc_al())
     while True:
         try:
-            for k in tg.komutlari_al(bekle=50):
-                if yavas_mi(k):
-                    arka_planda(k, aktif_pairs(pairs), tg, son_sonuc)
-                else:
-                    son_sonuc = komut_isle(k, aktif_pairs(pairs), tg, son_sonuc)
+            time.sleep(5)
             if time.time() - son_kontrol >= KONTROL_SN:
-                son_sonuc = kontrol(aktif_pairs(pairs), tg)
+                son_sonuc_yaz(kontrol(aktif_pairs(pairs), tg))
                 son_kontrol = time.time()
+                son_sonuc = son_sonuc_al()
                 sanal_guncelle(tg, son_sonuc)
                 stop_uyarilari(tg, son_sonuc)
                 kar_uyarilari(tg, son_sonuc)
@@ -4444,6 +4478,7 @@ def calis(pairs: list[str], tg: Telegram) -> None:
                 threading.Thread(target=taze_al_kontrol, args=(tg,), daemon=True).start()
                 threading.Thread(target=fonlama_alarmi, args=(tg,), daemon=True).start()
             if simdi.hour >= OZET_SAATI and son_ozet_gunu != simdi.date():
+                son_sonuc = son_sonuc_al()
                 sabah_ozeti(tg, son_sonuc)
                 ay_ = dca_ayar()
                 if ay_["acik"] and simdi.weekday() == ay_["gun"]:
@@ -4456,6 +4491,35 @@ def calis(pairs: list[str], tg: Telegram) -> None:
                     tg.gonder(haftalik_rapor(pairs, son_sonuc))
                     tg.gonder(yedek_al(tg, otomatik=True))
                 son_ozet_gunu = simdi.date()
+        except Exception as e:  # internet kesintisi vb. döngüyü öldürmesin
+            print(f"  Zamanlı iş hatası: {type(e).__name__}: {str(e)[:200]}")
+            time.sleep(30)
+
+
+def zamanli_isler_bekcisi(pairs: list[str], tg: Telegram) -> None:
+    """zamanli_isler beklenmedik biçimde biterse (ör. açılış kontrolü hata verirse) 60 sn sonra yeniden başlatır."""
+    while True:
+        try:
+            zamanli_isler(pairs, tg)
+        except Exception as e:
+            print(f"  Zamanlı işler durdu: {type(e).__name__}: {str(e)[:200]}; 60 sn sonra yeniden")
+        time.sleep(60)
+
+
+def calis(pairs: list[str], tg: Telegram) -> None:
+    print(f"Sinyal botu v{SURUM} | {', '.join(pairs)} | Telegram: {'açık' if tg.aktif else 'KAPALI'}")
+    tg.bekleyenleri_atla()
+    tg.menu_kur()
+    binance_listesini_yukle()
+    threading.Thread(target=zamanli_isler_bekcisi, args=(pairs, tg), daemon=True).start()
+    while True:
+        try:
+            for k in tg.komutlari_al(bekle=50):
+                k = duz_metin_komutu(k)
+                if yavas_mi(k):
+                    arka_planda(k, aktif_pairs(pairs), tg, son_sonuc_al())
+                else:
+                    son_sonuc_yaz(komut_isle(k, aktif_pairs(pairs), tg, son_sonuc_al()))
         except KeyboardInterrupt:
             print("\nBot durduruldu.")
             break

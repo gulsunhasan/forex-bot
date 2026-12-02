@@ -24,6 +24,7 @@ def sahte_analiz(s):
 sb.analiz = sahte_analiz
 
 class TG:
+    misafir_mi = False
     def __init__(s): s.m = []
     def gonder(s, metin, dugme=None): s.m.append(metin); return True
     def mesaj_sil(s, mid): return True

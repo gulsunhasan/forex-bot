@@ -48,7 +48,7 @@ Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber,
 | `/analiz SP500` | geçmiş: dönem/yıl getirileri, düşüş, oynaklık, kural vs al-tut, 1 aylık istatistiksel aralık (yön tahmini değil) |
 | `/haber`, `/haber bitcoin` | Google Haberler: global, Türkiye, kripto, forex veya serbest konu |
 | `/siyaset` | ABD siyasetçi hisse işlemi haberleri (ücretsiz ham veri kalmadı; bildirimler 30–45 gün gecikmeli) |
-| `/yz soru`, `/piyasa` | Claude yapay zekâ: bot verisi + haberlerle yanıt, gerekirse web'de arar |
+| `/yz soru`, `/piyasa` | Claude yapay zekâ: bot verisi + haberlerle yanıt, gerekirse web'de arar. **Düz yazmak da olur:** başında `/` olmayan her mesaj yapay zekâya sorulur (anahtar/token gibi görünen mesajlar gönderilmez) |
 | `/uzman EURUSD` | **uzman analizi** (profesyonel top-down): günlük/4s/1s trend ve yapı (HH/HL), destek-direnç bölgeleri, dünün yüksek/düşük, pivot, Fibonacci, mum formasyonu, RSI uyumsuzluğu, ekonomik takvim (ForexFactory), seans; uyum puanı ve senaryo (giriş, ATR'li yapı stopu, iki hedef, R:R, geçersizlik). Testte forexte avantaj yok (`uzman_test.py`) |
 | `/uzman tara`, `/uzmankarne` | tüm forex çiftleri + büyük coinlerde senaryo taraması; takip edilen senaryoların canlı karnesi (bot saatte bir kontrol eder, yeni senaryo ve sonuç bildirir; `/uzmanbildirim` ile kapatılır) |
 | 🏦 Kurumsal veri (uzman analizinde) | **COT raporu** (ABD CFTC, haftalık): euro, sterlin, yen, AUD, CAD, CHF, NZD, dolar endeksi, S&P 500, Nasdaq, altın, gümüş, petrol, CME Bitcoin/Ether'de fonların net pozisyonu, haftalık değişimi ve 1 yıllık aralıktaki yeri; kriptoda **Binance vadeli** hesap long/short oranı, büyük hesaplar, açık pozisyon değişimi (`kurumsal.py`) |
