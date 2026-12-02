@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "10.5"
+SURUM = "10.6"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -1862,6 +1862,23 @@ def gecmis_ozet(p_: str, vade: str) -> dict:
     return o
 
 
+def gecmis_zararda(a: dict) -> bool:
+    """Akıllı mod için: kural bu sembol+vadede geçmişte en az 5 işlemde toplamda zarar ettiyse True.
+    Veri alınamazsa False (emin değilsek sinyali susturmayız)."""
+    try:
+        o = gecmis_ozet(a["pair"], a["vade"])
+    except Exception:
+        return False
+    return o["sayi"] >= 5 and o["toplam"] <= 0
+
+
+def akilli_mod_acik() -> bool:
+    return not durum_oku().get("_akilli_kapali")
+
+
+AKILLI_SESSIZ_BASLIK = "🔕 Sessiz sinyal: bu kural burada geçmişte zararda, bildirim çalmadı."
+
+
 def gecmis_basari_satiri(a: dict) -> str | None:
     """Yeni sinyalin altına: bu kural bu sembolde geçmişte ne yaptı. Veri alınamazsa None."""
     try:
@@ -3502,7 +3519,7 @@ ANA_KLAVYE = {"keyboard": [["🎯 Fırsatlar", "🧠 Analiz", "⚡ İşlem plan�
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("misafirler", "Misafirler: arkadaşların botu kullansın"), ("elit", "💎 Elit ve 🟢 fırsatlar, fotoğraflı"), ("botportfoy", "Bot portföyü: BTC/ETH/SOL kurala göre"), ("dca", "Haftalık akıllı alım"), ("fonlama", "Fonlama arbitrajı tarayıcısı"), ("firsatkarne", "Elit/fırsat karnesi"), ("takvim", "Önemli veri takvimi"), ("firsatlar", "Fırsatlar: tüm tarama seçenekleri"), ("sabah", "Sabah özeti: günün en iyi 3 fırsatı"), ("aksam", "Akşam özeti: bugünün sinyalleri, açık işlemler"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("menu", "Ana menü ve düğmeler"), ("misafirler", "Misafirler: arkadaşların botu kullansın"), ("elit", "💎 Elit ve 🟢 fırsatlar, fotoğraflı"), ("botportfoy", "Bot portföyü: BTC/ETH/SOL kurala göre"), ("dca", "Haftalık akıllı alım"), ("fonlama", "Fonlama arbitrajı tarayıcısı"), ("firsatkarne", "Elit/fırsat karnesi"), ("takvim", "Önemli veri takvimi"), ("firsatlar", "Fırsatlar: tüm tarama seçenekleri"), ("sabah", "Sabah özeti: günün en iyi 3 fırsatı"), ("aksam", "Akşam özeti: bugünün sinyalleri, açık işlemler"), ("akillimod", "Akıllı mod: geçmişte kaybettiren sinyaller sessiz"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
     ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
     ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
@@ -3567,7 +3584,7 @@ DIGER_DUGMELER = satir_dugmeler([
     ("🤖 Yapay zekâ", "/yz"), ("🏛 Siyaset", "/siyaset"), ("🔗 Binance", "/binance"),
     ("💵 Sermaye gir", "/nakit"), ("⏱ Vade bildirimleri", "/vade"), ("🩺 Sağlık", "/saglik"),
     ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"), ("📦 Kodu indir", "/kod"),
-    ("🎲 İddaa dosyaları", "/iddaadosya"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı", "/anahtar"), ("👥 Misafirler", "/misafirler"), ("📜 Tüm komutlar", "/komutlar"), ("❓ Yardım", "/yardim")], 3)
+    ("🎲 İddaa dosyaları", "/iddaadosya"), ("🧠 Akıllı mod", "/akillimod"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı", "/anahtar"), ("👥 Misafirler", "/misafirler"), ("📜 Tüm komutlar", "/komutlar"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ misafirler
@@ -3654,13 +3671,16 @@ class Telegram:
         url = f"https://api.telegram.org/bot{self.token}/{metod}"
         return http_json(url, urllib.parse.urlencode(params).encode(), timeout=timeout)
 
-    def gonder(self, metin: str, klavye: dict | None = None) -> None:
-        """klavye: reply_markup (alt tuşlar veya mesaj altı seçmeli düğmeler); son parçaya eklenir."""
+    def gonder(self, metin: str, klavye: dict | None = None, sessiz: bool = False) -> None:
+        """klavye: reply_markup (alt tuşlar veya mesaj altı seçmeli düğmeler); son parçaya eklenir.
+        sessiz: mesaj gelir ama telefon çalmaz/titreşmez (disable_notification)."""
         if not self.aktif:
             return
         parcalar = [metin[i:i + 4000] for i in range(0, len(metin), 4000)] or [""]  # Telegram sınırı 4096
         for n, parca in enumerate(parcalar):
             params = {"chat_id": self.chat_id, "text": parca}
+            if sessiz:
+                params["disable_notification"] = "true"
             if klavye and n == len(parcalar) - 1:
                 params["reply_markup"] = json.dumps(klavye, ensure_ascii=False)
             try:
@@ -3899,9 +3919,14 @@ def kontrol(pairs: list[str], tg: Telegram) -> list[dict]:
             # İlk görüşte bildirim yok (sadece kayıt); sonra yalnızca durum değişince bildir.
             if yeni:
                 metin = sinyal_mesaji(a, yeni=True)
+                # Akıllı mod: geçmişte zarar ettiren sinyal yine gelir ama sessiz (telefon çalmaz) ve işaretli.
+                kotu = akilli_mod_acik() and gecmis_zararda(a)
+                if kotu:
+                    metin = AKILLI_SESSIZ_BASLIK + "\n" + metin
                 if vade not in sessiz:
-                    tg.herkese(lambda m=metin: tg.gonder(m), tur(a["pair"]))
-                    mac_bildirimi(metin.split("\n")[0], metin.split("\n")[1])
+                    tg.herkese(lambda m=metin, k=kotu: tg.gonder(m, sessiz=k), tur(a["pair"]))
+                    if not kotu:
+                        mac_bildirimi(metin.split("\n")[0], metin.split("\n")[1])
                 with LOG_DOSYASI.open("a") as f:
                     f.write(f"{datetime.now():%Y-%m-%d %H:%M}\t{a['pair']}\t{a['durum']}\t{a['fiyat']}"
                             f"\t{a.get('neden', '')}\t{vade}\n")
@@ -4308,6 +4333,20 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder(fonlama_mesaji())
     elif ad in ("/elit", "/elitfirsat", "/firsatlarim"):
         elit_komutu(tg, son_sonuc)
+    elif ad in ("/akillimod", "/akıllımod"):
+        if arg in ("ac", "aç", "kapat"):
+            d_ = durum_oku()
+            if arg == "kapat":
+                d_["_akilli_kapali"] = True
+            else:
+                d_.pop("_akilli_kapali", None)
+            durum_yaz(d_)
+        acik = akilli_mod_acik()
+        tg.gonder("🧠 Akıllı mod: " + ("AÇIK ✅" if acik else "KAPALI") + "\n\n"
+                  "Açıkken: kuralın o coin/paritede geçmişte zarar ettirdiği sinyaller yine gelir ama SESSİZ "
+                  "(telefon çalmaz) ve başında 🔕 yazar. Geçmişte kazandıranlar normal bildirimle gelir.\n"
+                  "Hiçbir sinyal kaybolmaz. Geçmiş = garanti değil.",
+                  satir_dugmeler([("Kapat", "/akillimod kapat") if acik else ("Aç", "/akillimod ac")], 1))
     elif ad in ("/aksam", "/akşam"):
         tg.gonder(aksam_ozeti_metni(son_sonuc or hepsini_analiz_et(pairs)), satir_dugmeler(AKSAM_DUGMELER, 3))
     elif ad in ("/aksamozet", "/akşamözet"):
