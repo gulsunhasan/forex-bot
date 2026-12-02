@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "9.5"
+SURUM = "9.6"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -2418,13 +2418,13 @@ BUTON_KOMUT = {
     "⏰ Alarmlar": "/alarmlar", "🩺 Sağlık": "/saglik", "☰ Diğer": "/menu",
     "⚡ İşlem planı": "/plan", "🔥 Fırsatlar": "/firsat", "🎯 Canlı fırsat": "/canli", "📈 Grafik": "/grafik", "📒 Sanal portföy": "/sanal", "🛑 Stoplarım": "/stop", "🔗 Binance": "/binance", "🌡 Duyarlılık": "/duyarlilik", "🆕 Taze AL": "/taze", "🌐 Tüm piyasa": "/canli tum", "🧠 Uzman analizi": "/uzman", "🔬 Araştırma": "/arastir",
 }
-ANA_KLAVYE = {"keyboard": [["🎯 Canlı fırsat", "🔬 Araştırma", "🧠 Uzman analizi", "⚡ İşlem planı"], ["🔥 Fırsatlar", "🚦 Sinyaller", "📊 Durum", "🔍 Detay"], ["📈 Analiz", "🔎 Tara", "📰 Haber"],
-                           ["🤖 Yapay zekâ", "🌍 Piyasa özeti", "📋 Karne"], ["🗓 Rapor", "💼 Kasa", "⏰ Alarmlar"],
-                           ["🌐 Tüm piyasa", "📈 Grafik", "🩺 Sağlık", "☰ Diğer"], ["📒 Sanal portföy", "🛑 Stoplarım", "🌡 Duyarlılık", "🆕 Taze AL"]],
+BUTON_KOMUT.update({"🎯 Fırsatlar": "/firsatlar", "🧠 Analiz": "/uzman", "💼 Kasam": "/kasa", "☰ Menü": "/menu"})
+# Sade alt tuşlar (kullanıcı kalabalık buldu): 6 ana düğme, gerisi ☰ Menü içinde. Eski düğme metinleri BUTON_KOMUT'ta kalır.
+ANA_KLAVYE = {"keyboard": [["🎯 Fırsatlar", "🧠 Analiz", "⚡ İşlem planı"], ["📰 Haber", "💼 Kasam", "☰ Menü"]],
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("menu", "Ana menü ve düğmeler"), ("firsatlar", "Fırsatlar: tüm tarama seçenekleri"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
     ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
     ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
@@ -2460,11 +2460,21 @@ def sembol_dugmeleri(komut: str, pairs: list[str]) -> dict:
     return satir_dugmeler([(x, f"{komut} {x}") for x in liste], 4)
 
 
+FIRSAT_DUGMELER = satir_dugmeler([
+    ("🎯 Canlı fırsat (listem)", "/canli"), ("🌐 Tüm piyasa", "/canli tum"), ("🆕 Taze AL", "/taze"),
+    ("🔬 Borsa araştır (DAX/BIST/ABD)", "/arastir"), ("🧠 Uzman taraması", "/uzman tara"), ("🔥 Günün hareketlileri", "/firsat"),
+    ("🔎 Coin tara", "/tara")], 1)
+
 DIGER_DUGMELER = satir_dugmeler([
-    ("🕘 Son sinyaller", "/son"), ("🧾 İşlemlerim", "/islemler"), ("⚡ Kaldıraç hesabı", "/kaldirac"),
-    ("⏱ Vade bildirimleri", "/vade"), ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"),
-    ("➕ Alarm kur", "/alarm"), ("💵 Sermaye gir", "/nakit"), ("🏛 Siyaset", "/siyaset"),
-    ("📚 Geçmiş karne", "/karne gecmis"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı ekle", "/anahtar"), ("🔗 Binance", "/binance"), ("📦 Kodu indir", "/kod"), ("❓ Yardım", "/yardim")], 3)
+    ("🚦 Sinyaller", "/sinyal"), ("📊 Durum", "/durum"), ("🔍 Detay", "/detay"),
+    ("📈 Grafik", "/grafik"), ("🌍 Piyasa özeti", "/piyasa"), ("🌡 Duyarlılık", "/duyarlilik"),
+    ("🛑 Stoplarım", "/stop"), ("📒 Sanal portföy", "/sanal"), ("🧾 İşlemlerim", "/islemler"),
+    ("📋 Karne", "/karne"), ("🗓 Rapor", "/rapor"), ("🕘 Son sinyaller", "/son"),
+    ("⏰ Alarmlar", "/alarmlar"), ("➕ Alarm kur", "/alarm"), ("⚡ Kaldıraç hesabı", "/kaldirac"),
+    ("🤖 Yapay zekâ", "/yz"), ("🏛 Siyaset", "/siyaset"), ("🔗 Binance", "/binance"),
+    ("💵 Sermaye gir", "/nakit"), ("⏱ Vade bildirimleri", "/vade"), ("🩺 Sağlık", "/saglik"),
+    ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"), ("📦 Kodu indir", "/kod"),
+    ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı", "/anahtar"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ bildirim
@@ -2946,7 +2956,9 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         else:
             tg.gonder("Hangi vade?", satir_dugmeler([(strateji.VADE_AD[v], f"{ad} {v}") for v in VADELER]))
     elif ad == "/menu":
-        tg.gonder("☰ Diğer işlemler:", DIGER_DUGMELER)
+        tg.gonder("☰ Menü:", DIGER_DUGMELER)
+    elif ad == "/firsatlar":
+        tg.gonder("🎯 Fırsatlar — nerede arayayım?", FIRSAT_DUGMELER)
     elif ad in ("/uzman", "/teknik"):
         if not arg:
             dugme = sembol_dugmeleri("/uzman", ["BTC", "ETH", "SOL", "XRP", "DOGE"] + pairs)
