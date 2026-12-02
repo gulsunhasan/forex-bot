@@ -87,29 +87,31 @@ pkg update -y && pkg install -y python git procps
 cd ~ && git clone https://github.com/gulsunhasan/forex-bot.git forex-bot && cd forex-bot && chmod +x *.sh
 ```
 
-### 3. Telegram botu
+### 3. Telegram botu (sihirbaz, en kolay yol)
 1. Telegram'da **@BotFather** → `/newbot` → isim verin → **token**'ı kopyalayın.
-   (İddaa botunun Telegram botunu da kullanabilirsiniz; ama iki program aynı token ile komut dinlerse komutlar karışır. **Ayrı bot önerilir.**)
-2. Yeni botunuzu açıp **/start** yazın.
-3. Token'ı tablette kaydedin (TOKEN yerine kendi token'ınızı yapıştırın):
+   **Herkes kendi botunu oluşturmalı.** Aynı token iki cihazda çalışırsa komutlar karışır (iddaa botununkini de kullanmayın).
+2. Sihirbazı çalıştırın; token'ı sorar, sizden bota `/start` yazmanızı ister, chat ID'yi kendisi bulur, `~/.forexbot.env`'e yazar ve deneme mesajı yollar:
 ```bash
-echo 'export TELEGRAM_TOKEN="TOKEN"' > ~/.forexbot.env && chmod 600 ~/.forexbot.env
-```
-4. Chat ID'nizi bulun:
-```bash
-cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --chat-id-bul
-```
-5. Çıkan numarayı kaydedin (NUMARA yerine):
-```bash
-echo 'export TELEGRAM_CHAT_ID="NUMARA"' >> ~/.forexbot.env
-```
-6. Deneme mesajı:
-```bash
-cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --test-bildirim
+cd ~/forex-bot && python kurulum.py
 ```
 
+<details><summary>Elle kurulum (sihirbaz çalışmazsa)</summary>
+
+```bash
+echo 'export TELEGRAM_TOKEN="TOKEN"' > ~/.forexbot.env && chmod 600 ~/.forexbot.env
+cd ~/forex-bot && . ~/.forexbot.env && python signal_bot.py --chat-id-bul
+echo 'export TELEGRAM_CHAT_ID="NUMARA"' >> ~/.forexbot.env
+```
+</details>
+
+### Botu başka birine vermek
+Bot yalnızca `TELEGRAM_CHAT_ID`'deki kişiye cevap verir; başkası sizin botunuza yazarsa **cevap gelmez** (güvenlik: kasa, Binance, işlemler kişiseldir). O kişi kendi telefonuna/tabletine kurmalı:
+1. Termux kur → yukarıdaki 1. ve 2. adım (paketler + `git clone`).
+2. Kendi botunu @BotFather'dan oluştur → `python kurulum.py`.
+3. `./baslat.sh`. Yapay zekâ için Telegram'da `/anahtar` (Gemini ücretsiz).
+
 ### Yapay zekâ (isteğe bağlı)
-**En kolay yol:** Telegram'da `/anahtar` (☰ Diğer → 🔑 YZ anahtarı ekle) → Grok / Gemini / Claude seç → anahtarı yapıştır. Bot anahtarı `~/.forexbot.env` dosyasına yazar, mesajını siler, dener ve seçer. Terminal gerekmez.
+**En kolay yol:** Telegram'da `/anahtar` (☰ Menü → 🔑 YZ anahtarı) → Grok / Gemini / Claude seç → anahtarı yapıştır. Bot anahtarı `~/.forexbot.env` dosyasına yazar, mesajını siler, dener ve seçer. Terminal gerekmez.
 
 Anahtar yoksa bot **kural tabanlı otomatik yorum** yazar (ücretsiz). Daha iyi yorum için:
 - **Ücretsiz:** Google Gemini. aistudio.google.com/apikey → Create API key (kart istemez). Tablette:
