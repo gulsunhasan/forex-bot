@@ -374,6 +374,10 @@ def sinyal_mesaji(a: dict, test: bool = False, yeni: bool = False) -> str:
         satirlar.append("⚠️ Bu coin için test YOK. Altcoin testinde 10/15 kârlı ama düşüşler %55–100.")
     else:
         satirlar.append(VADE_NOTU[(tur(p), a["vade"])])
+    if yeni and not test:
+        basari = gecmis_basari_satiri(a)
+        if basari:
+            satirlar.append(basari)
     satirlar.append(f"Mum: {a['zaman']}" + (f" • Veri: {a['kaynak']}" if a.get("kaynak") else ""))
     return "\n".join(satirlar)
 
@@ -1776,6 +1780,49 @@ def canli_karne_mesaji(son_sonuc: list[dict]) -> str:
     return "\n".join(sat)
 
 
+_GECMIS_ONBELLEK: dict = {}  # (sembol, vade) -> (zaman, özet); 6 saat
+GECMIS_ONBELLEK_SN = 6 * 3600
+
+
+def gecmis_ozet(p_: str, vade: str) -> dict:
+    """Kuralın bu sembol ve vadede son veride ürettiği işlemlerin özeti (karne.ozet; maliyet hariç)."""
+    anahtar = (p_, vade)
+    kayit = _GECMIS_ONBELLEK.get(anahtar)
+    if kayit and time.time() - kayit[0] < GECMIS_ONBELLEK_SN:
+        return kayit[1]
+    tum, _ = mumlar_al(p_)
+    interval = strateji.FOREX_VADELER[vade] if tur(p_) == "forex" else strateji.KRIPTO_VADELER[vade]["interval"]
+    m = tum[interval]
+    if tur(p_) == "forex":
+        poz, _ = strateji.forex_pozisyonlar(m, **FOREX_AYAR)
+    else:
+        ayar = strateji.KRIPTO_VADELER[vade]
+        poz, _ = strateji.kripto_pozisyonlar(m, stop=ayar["stop"], sma_n=ayar["sma_n"])
+    o = karne.ozet(karne.islemler_cikar(m, poz))
+    _GECMIS_ONBELLEK[anahtar] = (time.time(), o)
+    return o
+
+
+def gecmis_basari_satiri(a: dict) -> str | None:
+    """Yeni sinyalin altına: bu kural bu sembolde geçmişte ne yaptı. Veri alınamazsa None."""
+    try:
+        o = gecmis_ozet(a["pair"], a["vade"])
+    except Exception as e:
+        print(f"  geçmiş başarı alınamadı {a.get('pair')} {a.get('vade')}: {type(e).__name__}")
+        return None
+    if not o["sayi"]:
+        return "📚 Geçmiş: bu kural bu sembolde son veride hiç işlem üretmedi."
+    isabet = f"%{o['isabet'] * 100:.0f}"
+    if o["sayi"] < 5:
+        yorum = "⚪ az işlem, şans payı yüksek"
+    elif o["toplam"] > 0:
+        yorum = "✅ kârlı"
+    else:
+        yorum = "⚠️ zararda, bu sinyale temkinli yaklaş"
+    return (f"📚 Geçmiş: bu kural {a['pair']} {strateji.VADE_AD[a['vade']].lower()}de {o['sayi']} işlem • "
+            f"isabet {isabet} • toplam {karne.yuzde(o['toplam'])} → {yorum} (maliyet hariç, garanti değil)")
+
+
 def gecmis_karne_mesaji(pairs: list[str]) -> str:
     sat = ["📚 Geçmiş karne — kuralların son veride ürettiği işlemler (maliyet hariç)",
            "Sembol: işlem • isabet • ort. kazanç / kayıp • toplam", ""]
@@ -1783,15 +1830,7 @@ def gecmis_karne_mesaji(pairs: list[str]) -> str:
         sat.append(f"— {strateji.VADE_AD[vade]} —")
         for p_ in pairs:
             try:
-                tum, _ = mumlar_al(p_)
-                interval = strateji.FOREX_VADELER[vade] if tur(p_) == "forex" else strateji.KRIPTO_VADELER[vade]["interval"]
-                m = tum[interval]
-                if tur(p_) == "forex":
-                    poz, _ = strateji.forex_pozisyonlar(m, **FOREX_AYAR)
-                else:
-                    ayar = strateji.KRIPTO_VADELER[vade]
-                    poz, _ = strateji.kripto_pozisyonlar(m, stop=ayar["stop"], sma_n=ayar["sma_n"])
-                o = karne.ozet(karne.islemler_cikar(m, poz))
+                o = gecmis_ozet(p_, vade)
                 isabet = f"%{o['isabet'] * 100:.0f}" if o["isabet"] is not None else "-"
                 sat.append(f"{p_:8} {o['sayi']:>2} işlem • {isabet} • {karne.yuzde(o['ort_kazanc'])} / "
                            f"{karne.yuzde(o['ort_kayip'])} • {karne.yuzde(o['toplam'])}")
