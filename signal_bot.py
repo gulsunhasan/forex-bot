@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "9.8"
+SURUM = "9.9"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -597,7 +597,13 @@ def alarmlari_kontrol(tg: Telegram) -> None:
         b = fiyatlar.get(a["sembol"])
         if b and ((a["yon"] == "yukari" and b[0] >= a["hedef"]) or (a["yon"] == "asagi" and b[0] <= a["hedef"])):
             tg.gonder(f"⏰ ALARM #{a['no']}: {a['sembol']} {kasa.sayi(b[0])} {b[1]} "
-                      f"({'≥' if a['yon'] == 'yukari' else '≤'} {kasa.sayi(a['hedef'])})\nDetay: /detay {a['sembol']}")
+                      f"({'≥' if a['yon'] == 'yukari' else '≤'} {kasa.sayi(a['hedef'])})",
+                      satir_dugmeler([("🧠 Analiz", f"/uzman {a['sembol']}"), ("⚡ Plan", f"/plan {a['sembol']}"),
+                                      ("🔍 Detay", f"/detay {a['sembol']}")]))
+            try:
+                grafik_gonder(tg, a["sembol"], "uzun")
+            except Exception:
+                pass
         else:
             kalan.append(a)
     if len(kalan) != len(liste):
@@ -1688,7 +1694,7 @@ def sabah_ozeti(tg, son_sonuc: list[dict], yayin: bool = True) -> None:
         tg.gonder(metin, satir_dugmeler(dugme, 3))
         for x in secilen:
             grafik_gonder(tg, x["ad"], x["vade"], x["sembol"], x["kripto"])
-    tg.herkese(yolla) if yayin else yolla()
+    tg.herkese(yolla, "sabah") if yayin else yolla()
 
 
 # ================================================================ net sinyal, karne, rapor, otomatik yorum
@@ -1801,6 +1807,12 @@ def haftalik_rapor(pairs: list[str], son_sonuc: list[dict]) -> str:
         poz, gerc = kasa.pozisyonlar(k["islemler"])
         sat += ["", f"Kasan: {len(poz)} açık pozisyon, gerçekleşen K/Z "
                     + ", ".join(f"{v:+,.2f} {para}" for para, v in gerc.items()) + " • ayrıntı: 💼 Kasa"]
+    try:
+        sp = portfoy.kisa_ozet(sanal_fiyatlar(son_sonuc))
+        if sp:
+            sat += ["", sp + " • ayrıntı: /sanal"]
+    except Exception:
+        pass
     trendde = [s_["pair"] for s_ in son_sonuc if "hata" not in s_ and s_["vadeler"]["uzun"]["durum"] == "LONG"]
     sat += ["", f"Uzun vade trendde: {', '.join(trendde) if trendde else 'hiçbiri'}",
             f"Bot sağlığı: {SAGLIK['kontrol_sayisi']} kontrol, şu an {len(SAGLIK['son_hatalar'])} veri hatası.",
@@ -2197,6 +2209,46 @@ def stop_uyarilari(tg, son_sonuc: list[dict]) -> None:
                       f"(%{(x['fiyat'] - x['stop']) / x['fiyat'] * 100:.1f} kaldı). Stop emrin borsada duruyor mu?")
 
 
+KAR_KADEMELERI = (0.10, 0.20, 0.30, 0.50, 1.00)  # fiyat girişin bu kadar üstüne çıkınca bir kez haber ver
+
+
+def kar_uyarilari(tg, son_sonuc: list[dict]) -> None:
+    """Açık LONG kâra geçtikçe (+%10, +%20 ...) bir kez: kâr ne kadar, stop nerede, kilitlenen kâr."""
+    try:
+        durumlar = [x for x in stop_durumlari(son_sonuc) if not x.get("hata") and x.get("ort") and x["seviye"] == "tamam"]
+    except Exception as e:
+        print(f"  kâr uyarı hatası: {type(e).__name__}")
+        return
+    if not durumlar:
+        return
+    d = durum_oku()
+    kayit = d.get("_kar_uyari", {})
+    mesajlar = []
+    for x in durumlar:
+        kar = x["fiyat"] / x["ort"] - 1
+        kademe = max((k for k in KAR_KADEMELERI if kar >= k), default=0)
+        anahtar = f"{x['anahtar']}|{x['ort']:.6g}"  # yeni pozisyon (farklı giriş) baştan başlar
+        if kademe <= kayit.get(anahtar, 0):
+            continue
+        kayit[anahtar] = kademe
+        fx = lambda y, s_=x["sembol"]: fy(s_, y)
+        k = x.get("kaldirac") or 1.0
+        sat = [f"🎯 KÂRDASIN +%{kar * 100:.0f} — {x['sembol']} LONG{KAYNAK_AD.get(x['kaynak'], '')}"
+               + (f" ({k:g}x → teminatta +%{kar * k * 100:.0f})" if k > 1 else ""),
+               f"Giriş {fx(x['ort'])} → şimdi {fx(x['fiyat'])}"]
+        if x.get("stop"):
+            kilit = x["stop"] / x["ort"] - 1
+            sat.append(f"🔴 Kuralın stopu {fx(x['stop'])}: " + (f"stop çalışsa bile +%{kilit * 100:.1f} kâr kalır ✅" if kilit > 0
+                       else f"stop çalışırsa −%{-kilit * 100:.1f} (henüz başa baş değil)"))
+        sat.append("Kural: trend sürdükçe tut, stopu her gün yukarı taşı. İstersen bir kısmını burada sat (test edilmedi).")
+        mesajlar.append("\n".join(sat))
+    d = durum_oku()
+    d["_kar_uyari"] = {**d.get("_kar_uyari", {}), **kayit}
+    durum_yaz(d)
+    for m in mesajlar:
+        tg.gonder(m)
+
+
 # ================================================================ Binance (salt okunur)
 
 BINANCE_NASIL = (
@@ -2460,14 +2512,27 @@ def haber_nabzi(tg) -> None:
     durum_yaz(d_)
     if ilk or not yeni:  # ilk çalıştırmada eski haberleri yığma
         return
-    sat = ["⚡ ÖNEMLİ HABER"]
-    for h in yeni[:5]:
+    resimli = [h for h in yeni[:5] if h.get("resim")]
+    yazili = [h for h in yeni[:5] if not h.get("resim")]
+    ogeler = []
+    for h in resimli:
         z = h["zaman"].astimezone().strftime("%H:%M") if h["zaman"] else ""
-        sat += [f"• {h['baslik']} ({h['kaynak']} {z})", f"  {h['link']}"]
-    if len(yeni) > 5:
-        sat.append(f"(+{len(yeni) - 5} haber daha: /haber)")
-    sat.append("Kapatmak için: /habernabzi kapat")
-    tg.gonder("\n".join(sat))
+        ogeler.append((h["resim"], f"⚡ {h['baslik']}\n{h['kaynak']} • {z}\n{h['link']}"))
+    sat = []
+    if yazili or len(yeni) > 5:
+        sat = ["⚡ ÖNEMLİ HABER"]
+        for h in yazili:
+            z = h["zaman"].astimezone().strftime("%H:%M") if h["zaman"] else ""
+            sat += [f"• {h['baslik']} ({h['kaynak']} {z})", f"  {h['link']}"]
+        if len(yeni) > 5:
+            sat.append(f"(+{len(yeni) - 5} haber daha: /haber)")
+
+    def yolla():
+        if ogeler and not tg.album_gonder(ogeler):
+            tg.gonder("\n".join(["⚡ ÖNEMLİ HABER"] + [c for _, c in ogeler]))
+        if sat:
+            tg.gonder("\n".join(sat))
+    tg.herkese(yolla, "haber")
 
 
 def resimli_haberler(tg, grup: str = "", adet: int = 6) -> int:
@@ -2626,7 +2691,7 @@ MISAFIR_MENU = satir_dugmeler([
     ("🚦 Sinyaller", "/sinyal"), ("📊 Durum", "/durum"), ("🔍 Detay", "/detay"),
     ("📈 Grafik", "/grafik"), ("🌡 Duyarlılık", "/duyarlilik"), ("☀️ Sabah özeti", "/sabah"),
     ("📋 Karne", "/karne"), ("🕘 Son sinyaller", "/son"), ("⚡ Kaldıraç hesabı", "/kaldirac"),
-    ("📒 Sanal portföy", "/sanal"), ("🏛 Siyaset", "/siyaset"), ("❓ Yardım", "/yardim")], 3)
+    ("📒 Sanal portföy", "/sanal"), ("🏛 Siyaset", "/siyaset"), ("🔔 Bildirimlerim", "/bildirimlerim"), ("❓ Yardım", "/yardim")], 3)
 
 DIGER_DUGMELER = satir_dugmeler([
     ("🚦 Sinyaller", "/sinyal"), ("📊 Durum", "/durum"), ("🔍 Detay", "/detay"),
@@ -2637,7 +2702,7 @@ DIGER_DUGMELER = satir_dugmeler([
     ("🤖 Yapay zekâ", "/yz"), ("🏛 Siyaset", "/siyaset"), ("🔗 Binance", "/binance"),
     ("💵 Sermaye gir", "/nakit"), ("⏱ Vade bildirimleri", "/vade"), ("🩺 Sağlık", "/saglik"),
     ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"), ("📦 Kodu indir", "/kod"),
-    ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı", "/anahtar"), ("👥 Misafirler", "/misafirler"), ("❓ Yardım", "/yardim")], 3)
+    ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı", "/anahtar"), ("👥 Misafirler", "/misafirler"), ("📜 Tüm komutlar", "/komutlar"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ misafirler
@@ -2648,8 +2713,23 @@ MISAFIR_KOMUTLAR = {
     "/start", "/yardim", "/help", "/menu", "/firsatlar", "/durum", "/status", "/detay", "/analiz", "/uzman", "/teknik",
     "/arastir", "/araştır", "/arastirma", "/canli", "/canlı", "/canlifirsat", "/grafik", "/chart", "/plan", "/firsat",
     "/fırsat", "/tara", "/taze", "/haber", "/haberler", "/siyaset", "/duyarlilik", "/sinyal", "/karne", "/son",
-    "/kaldirac", "/uzmankarne", "/devam", "/sabah", "/gunaydin", "/yenisinyaller", "/genis", "/sanal", "/kod",
+    "/kaldirac", "/uzmankarne", "/bildirimlerim", "/devam", "/sabah", "/gunaydin", "/yenisinyaller", "/genis", "/sanal", "/kod",
 }
+
+
+MISAFIR_KONULAR = {"kripto": "🪙 Kripto sinyalleri", "endeks": "📈 Borsa/endeks sinyalleri", "forex": "💱 Forex sinyalleri",
+                   "sabah": "☀️ Sabah özeti", "haber": "⚡ Önemli haberler"}
+MISAFIR_VARSAYILAN = {"kripto": True, "endeks": True, "forex": True, "sabah": True, "haber": False}
+
+
+def misafir_istiyor(bilgi: dict, konu: str) -> bool:
+    return bilgi.get("ayar", {}).get(konu, MISAFIR_VARSAYILAN.get(konu, True))
+
+
+def misafir_ayar_mesaji(cid: str) -> tuple[str, dict]:
+    bilgi = misafirler().get(cid, {})
+    satir = [(f"{'✅' if misafir_istiyor(bilgi, k) else '⬜'} {ad}", f"/bildirimlerim {k}") for k, ad in MISAFIR_KONULAR.items()]
+    return ("🔔 Otomatik gelecek bildirimler (dokunarak aç/kapat):", satir_dugmeler(satir, 1))
 
 
 def misafirler() -> dict:
@@ -2687,10 +2767,12 @@ class Telegram:
     def hedefle(self, cid: str | None) -> None:
         self._yerel.hedef = cid
 
-    def herkese(self, fn) -> None:
-        """fn() önce sahibe, sonra her onaylı misafire (misafirin sohbetine) gönderir."""
+    def herkese(self, fn, konu: str | None = None) -> None:
+        """fn() önce sahibe, sonra konuyu (kripto/endeks/forex/haber/sabah) isteyen her misafire gönderir."""
         fn()
-        for cid in misafirler():
+        for cid, bilgi in misafirler().items():
+            if konu and not misafir_istiyor(bilgi, konu):
+                continue
             self.hedefle(cid)
             try:
                 fn()
@@ -2950,7 +3032,7 @@ def kontrol(pairs: list[str], tg: Telegram) -> list[dict]:
             if yeni:
                 metin = sinyal_mesaji(a, yeni=True)
                 if vade not in sessiz:
-                    tg.herkese(lambda m=metin: tg.gonder(m))
+                    tg.herkese(lambda m=metin: tg.gonder(m), tur(a["pair"]))
                     mac_bildirimi(metin.split("\n")[0], metin.split("\n")[1])
                 with LOG_DOSYASI.open("a") as f:
                     f.write(f"{datetime.now():%Y-%m-%d %H:%M}\t{a['pair']}\t{a['durum']}\t{a['fiyat']}"
@@ -3060,6 +3142,17 @@ KALDIRAC_BILGI = (
     "Yatırım tavsiyesi değildir."
 )
 
+KISA_YARDIM = ("🤖 Sinyal botu v" + SURUM + " — nasıl kullanılır?\n\n"
+               "🎯 Fırsatlar → kurala göre şu an alınabilecekler: AL • STOP • hedef • ne kadar gir\n"
+               "🧠 Analiz → bir sembolün uzman analizi + grafik (yaz: /uzman BTC)\n"
+               "⚡ İşlem planı → kaldıraçla kâr al / zarar kes seviyeleri (yaz: /plan ETH)\n"
+               "📰 Haber → resimli son haberler\n"
+               "💼 Kasam → kendi işlemlerin ve kâr/zarar\n"
+               "☰ Menü → diğer her şey (sinyaller, grafik, alarm, Binance, misafirler, ayarlar)\n\n"
+               "Otomatik gelenler: yeni AL/SAT sinyali, 09:00 sabah özeti, stop/kâr uyarıları, önemli haberler.\n"
+               "Tüm komut listesi: /komutlar\n"
+               "⚠️ Bot işlem açmaz, yatırım tavsiyesi değildir.")
+
 YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "/durum — tüm pariteler, 3 vade\n"
           "/detay BTC — bir paritenin ayrıntısı (stop, kaldıraç, risk)\n"
@@ -3116,6 +3209,46 @@ YARDIM = ("🤖 Sinyal botu v" + SURUM + "\n"
           "Bot işlem açmaz; yatırım tavsiyesi değildir.")
 
 
+# Dakikalar süren taramalar ayrı iş parçacığında: bu sırada diğer düğmeler hemen cevap verir.
+YAVAS_KOMUTLAR = {"/canli", "/canlı", "/canlifirsat", "/arastir", "/araştır", "/arastirma", "/tara", "/taze",
+                  "/sabah", "/gunaydin", "/uzman", "/teknik", "/rapor", "/piyasa", "/yz", "/kaldirac", "/firsat",
+                  "/fırsat", "/plan", "/haber", "/haberler", "/siyaset", "/analiz", "/detay", "/grafik", "/chart"}
+_ARKA_SINIR = threading.BoundedSemaphore(3)
+
+
+def yavas_mi(k: list[str]) -> bool:
+    """Argümanlı tarama/analiz komutları (argümansızlar yalnızca seçenek düğmesi gösterir) + her zaman uzun sürenler."""
+    ic = k[2:] if k[0] == "__misafir" else k
+    if not ic:
+        return False
+    if ic[0] in ("/canli", "/canlı", "/canlifirsat", "/sabah", "/gunaydin", "/rapor", "/firsat", "/fırsat", "/taze", "/haber", "/haberler", "/siyaset", "/piyasa"):
+        return True
+    return ic[0] in YAVAS_KOMUTLAR and len(ic) > 1
+
+
+def arka_planda(k: list[str], pairs: list[str], tg, son_sonuc: list[dict]) -> None:
+    if not _ARKA_SINIR.acquire(blocking=False):
+        hedef = k[1] if k[0] == "__misafir" else None
+        tg.hedefle(hedef)
+        tg.gonder("⏳ Şu an 3 uzun işlem çalışıyor. Biri bitince tekrar dene.")
+        tg.hedefle(None)
+        return
+
+    def calis_():
+        try:
+            komut_isle(k, pairs, tg, son_sonuc)
+        except Exception as e:
+            print(f"  arka plan komut hatası {k[:3]}: {type(e).__name__}: {str(e)[:150]}")
+            try:
+                tg.gonder(f"❗ İşlem tamamlanamadı ({type(e).__name__}). Tekrar dene.")
+            except Exception:
+                pass
+        finally:
+            tg.hedefle(None)
+            _ARKA_SINIR.release()
+    threading.Thread(target=calis_, daemon=True).start()
+
+
 def misafir_komutu(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dict]) -> list[dict]:
     """["__misafir", cid, komut, arg?]: izinli komutu misafirin sohbetine cevaplar."""
     cid, ic = k[1], k[2:]
@@ -3127,13 +3260,21 @@ def misafir_komutu(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list
         if ad not in MISAFIR_KOMUTLAR or (ad == "/sanal" and arg):
             tg.gonder("🔒 Bu özellik yalnızca bot sahibine açık. ☰ Menü'den diğerlerini kullanabilirsin.", MISAFIR_KLAVYE)
             return son_sonuc
+        if ad == "/bildirimlerim":
+            if arg in MISAFIR_KONULAR:
+                bilgi = misafirler().get(cid, {})
+                ayar = {**MISAFIR_VARSAYILAN, **bilgi.get("ayar", {})}
+                ayar[arg] = not ayar[arg]
+                misafir_kaydet(cid, {**bilgi, "ayar": ayar})
+            tg.gonder(*misafir_ayar_mesaji(cid))
+            return son_sonuc
         if ad in ("/start", "/yardim", "/help"):
             tg.gonder("🤖 Sinyal botu — misafir erişimi\n\n"
                       "🎯 Fırsatlar: kurala göre alımdaki coin/hisseler, AL • STOP • hedef\n"
                       "🧠 Analiz: uzman analizi + grafik (örn. /uzman BTC)\n"
                       "⚡ İşlem planı: kaldıraç, kâr al, zarar kes (örn. /plan ETH)\n"
                       "📰 Haber • 🚦 Sinyaller • ☰ Menü\n\n"
-                      "Yeni sinyaller ve sabah özeti sana da otomatik gelir.\n"
+                      "Yeni sinyaller ve sabah özeti sana da otomatik gelir. Ayarla: 🔔 /bildirimlerim\n"
                       "⚠️ Bot işlem açmaz, yatırım tavsiyesi değildir. 10x+ kaldıraç testlerde hesabı sıfırladı.",
                       MISAFIR_KLAVYE)
             return son_sonuc
@@ -3525,8 +3666,10 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
         tg.gonder(izle_komutu("", True))
     elif ad == "/guncelle":
         guncelle(tg)
+    elif ad in ("/komutlar", "/tumkomutlar"):
+        kisa_gonder(tg, YARDIM, None, 1800)
     else:  # /start, /yardim, /help ve bilinmeyenler
-        tg.gonder(YARDIM + "\n\n👇 Alttaki düğmeleri kullanabilirsin.", ANA_KLAVYE)
+        tg.gonder(KISA_YARDIM, ANA_KLAVYE)
     return son_sonuc
 
 
@@ -3546,12 +3689,16 @@ def calis(pairs: list[str], tg: Telegram) -> None:
     while True:
         try:
             for k in tg.komutlari_al(bekle=50):
-                son_sonuc = komut_isle(k, aktif_pairs(pairs), tg, son_sonuc)
+                if yavas_mi(k):
+                    arka_planda(k, aktif_pairs(pairs), tg, son_sonuc)
+                else:
+                    son_sonuc = komut_isle(k, aktif_pairs(pairs), tg, son_sonuc)
             if time.time() - son_kontrol >= KONTROL_SN:
                 son_sonuc = kontrol(aktif_pairs(pairs), tg)
                 son_kontrol = time.time()
                 sanal_guncelle(tg, son_sonuc)
                 stop_uyarilari(tg, son_sonuc)
+                kar_uyarilari(tg, son_sonuc)
             if time.time() - son_haber >= HABER_SN:
                 try:
                     haber_nabzi(tg)
