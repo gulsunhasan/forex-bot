@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "10.1"
+SURUM = "10.2"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -1677,7 +1677,8 @@ def sabah_ozeti(tg, son_sonuc: list[dict], yayin: bool = True) -> None:
     uzunlar = [s_["vadeler"]["uzun"]["durum"] for s_ in son_sonuc if "hata" not in s_]
     sat.append(f"🚦 Listende: {uzunlar.count('LONG')} 🟢 AL/TUT • {uzunlar.count('NAKİT')} 🟡 BEKLE"
                + (f" • {uzunlar.count('SHORT')} 🟣 SHORT" if uzunlar.count("SHORT") else ""))
-    for parca in (duyarlilik.kisa_ozet, lambda: portfoy.kisa_ozet(sanal_fiyatlar(son_sonuc))):
+    for parca in (lambda: bot_portfoy_ozet(son_sonuc), duyarlilik.kisa_ozet,
+                  lambda: portfoy.kisa_ozet(sanal_fiyatlar(son_sonuc))):
         try:
             x = parca()
             if x:
@@ -2431,6 +2432,199 @@ def binance_mesaji(son_sonuc: list[dict]) -> tuple[str, dict | None]:
     return "\n".join(sat), satir_dugmeler([("🛑 Stoplarım", "/stop"), ("🔄 Yenile", "/binance")], 2)
 
 
+# ================================================================ 💼 bot portföyü, 📅 akıllı haftalık alım, 💰 fonlama
+# para_test.py (2026-12): bot portföyü 3/3 dönem kârlı (düşüş −%22…−30), akıllı DCA 12/12 düz DCA'dan iyi,
+# fonlama arbitrajı filtreli 15/15 pozitif (son dönem yılda ~%4–6). Rotasyon ve forex rotasyonu eklenmedi.
+
+BOT_PORTFOY = ("BTC", "ETH", "SOL")
+
+
+def _uzun(son_sonuc: list[dict], pair: str) -> dict | None:
+    for s_ in son_sonuc:
+        if s_.get("pair") == pair and "hata" not in s_:
+            return {**s_["vadeler"]["uzun"], "fiyat": s_["fiyat"]}
+    return None
+
+
+def bot_portfoy_ozet(son_sonuc: list[dict]) -> str:
+    """Sabah özeti için tek satır."""
+    parca, coin = [], 0
+    for k in BOT_PORTFOY:
+        u = _uzun(son_sonuc, k)
+        if u:
+            parca.append(f"{k} {'🟢' if u['durum'] == 'LONG' else '🟡'}")
+            coin += u["durum"] == "LONG"
+    if not parca:
+        return ""
+    return f"💼 Bot portföyü: {' '.join(parca)} → %{coin * 100 // len(parca)} coin, %{100 - coin * 100 // len(parca)} nakit (/botportfoy)"
+
+
+def bot_portfoy_mesaji(son_sonuc: list[dict]) -> str:
+    km = kasa_sermaye()
+    sermaye, para = km if km else (None, "USD")
+    pay = sermaye / len(BOT_PORTFOY) if sermaye else None
+    sat = [f"💼 BOT PORTFÖYÜ — {datetime.now():%d.%m %H:%M}",
+           "Sermayeni 3'e böl: BTC, ETH, SOL. Her parça uzun vade kuralıyla (SMA200 + %15 iz süren stop) yönetilir.",
+           ""]
+    coinde = 0.0
+    for k in BOT_PORTFOY:
+        u = _uzun(son_sonuc, k)
+        if not u:
+            sat.append(f"❗ {k}: veri alınamadı")
+            continue
+        tutar = f"{kasa.sayi(pay)} {para}" if pay else "1/3"
+        if u["durum"] == "LONG":
+            coinde += 1
+            sat.append(f"🟢 {k}: TUT / AL — {tutar} • fiyat {fy(k, u['fiyat'])}"
+                       + (f" • 🔴 STOP {fy(k, u['stop'])} (−%{(u['fiyat'] - u['stop']) / u['fiyat'] * 100:.1f})" if u.get("stop") else ""))
+            sat.append(f"   Stopu her gün yukarı taşı; 🔴 SAT sinyali gelince bu parçayı sat, nakde geç.")
+        else:
+            giris = max(u.get("sma200") or 0, u.get("bekle_zirve") or 0)
+            sat.append(f"🟡 {k}: NAKİTTE BEKLE — {tutar} nakit • fiyat {fy(k, u['fiyat'])}"
+                       + (f" • AL: günlük kapanış {fy(k, giris)} üstünde (%{(giris / u['fiyat'] - 1) * 100:.1f} uzakta)" if giris else ""))
+    n = len(BOT_PORTFOY)
+    sat += ["", f"Şu an: %{coinde * 100 / n:.0f} coin • %{100 - coinde * 100 / n:.0f} nakit"
+            + ("" if sermaye else " • tutarları görmek için kasanı gir: /nakit 1000 USD"),
+            "", "📊 Test (para_test.py, maliyet dahil, kapanış fiyatıyla yaklaşık):",
+            "   2019–21: +%732 (düşüş −%25) • al-tut +%1828 (−%65)",
+            "   2022–23: +%78 (−%22) • al-tut −%31 (−%77)",
+            "   2024–26: +%52 (−%30) • al-tut −%10 (−%62)",
+            "3/3 dönem kârlı; büyük boğada al-tutun gerisinde kalır, düşüşte korur. Kaldıraçsız. Geçmiş geleceği garanti etmez.",
+            "SAT/AL değişince zaten bildirim gelir (BTC/ETH/SOL listende)."]
+    return "\n".join(sat)
+
+
+DCA_VARSAYILAN = {"acik": True, "tutar": 100.0, "varliklar": ["BTC", "ETH"], "gun": 0}
+GUN_AD = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+
+
+def dca_ayar() -> dict:
+    return {**DCA_VARSAYILAN, **durum_oku().get("_dca", {})}
+
+
+def dca_carpan(oran: float) -> tuple[float, str]:
+    """para_test.py ile aynı çarpanlar (test öncesi sabit)."""
+    if oran < 0.8:
+        return 2.0, "çok ucuz bölge"
+    if oran < 1.0:
+        return 1.5, "ortalamanın altında"
+    if oran < 1.5:
+        return 1.0, "normal"
+    if oran < 2.0:
+        return 0.5, "pahalı"
+    return 0.25, "çok pahalı"
+
+
+def dca_mesaji(son_sonuc: list[dict]) -> str:
+    ay = dca_ayar()
+    km = kasa_sermaye()
+    para = km[1] if km else "USD"
+    temel = ay["tutar"] / max(len(ay["varliklar"]), 1)
+    sat = [f"📅 HAFTALIK AKILLI ALIM — {datetime.now():%d.%m.%Y}",
+           f"Haftalık bütçe {kasa.sayi(ay['tutar'])} {para} • ucuzken daha çok, pahalıyken daha az al", ""]
+    toplam = 0.0
+    for v in ay["varliklar"]:
+        u = _uzun(son_sonuc, v)
+        if not u or not u.get("sma200"):
+            sat.append(f"❗ {v}: veri yok (listende olmalı: /izle {v})")
+            continue
+        oran = u["fiyat"] / u["sma200"]
+        c, ad = dca_carpan(oran)
+        tutar = temel * c
+        toplam += tutar
+        sat.append(f"• {v}: {kasa.sayi(tutar)} {para} AL ({c:g}x — {ad}: fiyat ortalamanın %{abs(oran - 1) * 100:.0f} {'altında' if oran < 1 else 'üstünde'})")
+    sat += ["", f"Bu hafta toplam: {kasa.sayi(toplam)} {para}",
+            "Kaldıraçsız spot alım; satma yok, uzun vadeli biriktirme.",
+            "📊 Test: 12/12 varlık-dönemde düz haftalık alımdan iyi; kriptoda ortalama maliyet %2–23, SP500/BIST'te %1–2 düşük.",
+            f"Ayar: /dca 250 (bütçe) • /dca varlik BTC ETH SP500 • /dca gun cuma • /dca kapat • hatırlatma: her {GUN_AD[ay['gun']]} 09:00"]
+    if not ay["acik"]:
+        sat.append("🔕 Haftalık hatırlatma KAPALI (/dca ac)")
+    return "\n".join(sat)
+
+
+def dca_komutu(arg: str, son_sonuc: list[dict]) -> str:
+    parca = arg.replace(",", ".").split()
+    if not parca:
+        return dca_mesaji(son_sonuc)
+    d = durum_oku()
+    ay = {**DCA_VARSAYILAN, **d.get("_dca", {})}
+    ilk = parca[0].lower()
+    if ilk in ("kapat", "ac", "aç"):
+        ay["acik"] = ilk != "kapat"
+    elif ilk in ("varlik", "varlık") and len(parca) > 1:
+        ay["varliklar"] = [x.upper() for x in parca[1:6]]
+    elif ilk == "gun" and len(parca) > 1:
+        bul = [i for i, g_ in enumerate(GUN_AD) if g_.lower().startswith(parca[1].lower()[:3])]
+        if not bul:
+            return "Gün: pazartesi, salı, çarşamba, perşembe, cuma, cumartesi, pazar"
+        ay["gun"] = bul[0]
+    else:
+        try:
+            ay["tutar"] = max(float(parca[0]), 1.0)
+        except ValueError:
+            return "Kullanım: /dca • /dca 250 • /dca varlik BTC ETH SP500 • /dca gun cuma • /dca kapat|ac"
+    d = durum_oku()
+    d["_dca"] = ay
+    durum_yaz(d)
+    return "✅ Kaydedildi.\n\n" + dca_mesaji(son_sonuc)
+
+
+FONLAMA_MIN_HACIM = 50_000_000  # vadeli 24s hacim (USDT); az işlem görenlerde fonlama yanıltıcı ve kayma yüksek
+
+
+def fonlama_mesaji(adet: int = 8) -> str:
+    base = "https://fapi.binance.com/fapi/v1"
+    try:
+        endeks = kaynaklar._json(f"{base}/premiumIndex")
+        hacim = {t["symbol"]: float(t.get("quoteVolume", 0)) for t in kaynaklar._json(f"{base}/ticker/24hr")}
+    except Exception as e:
+        return f"❗ Binance vadeli verisi alınamadı ({type(e).__name__}). Biraz sonra tekrar dene."
+    try:
+        aralik = {x["symbol"]: int(x.get("fundingIntervalHours") or 8) for x in kaynaklar._json(f"{base}/fundingInfo")}
+    except Exception:
+        aralik = {}
+    spot = BINANCE_SET or {c for c, _ in evren.binance_coinler(min_hacim=0)}
+    adaylar = []
+    for x in endeks:
+        sym = x["symbol"]
+        coin = sym[:-4]
+        if not sym.endswith("USDT") or hacim.get(sym, 0) < FONLAMA_MIN_HACIM or (spot and coin not in spot):
+            continue
+        adaylar.append((float(x["lastFundingRate"]), coin, sym))
+    adaylar.sort(reverse=True)
+    sat = [f"💰 FONLAMA TARAYICISI — {datetime.now():%d.%m %H:%M}",
+           "Yöntem: spotta AL + vadelide aynı miktar SHORT (1x). Fiyat yönü önemsiz; fonlamayı toplarsın.",
+           "Filtre (test edilen): son 7 gün ortalaması > %0.01/8s ise AÇ, ortalama < 0 olursa KAPAT.", ""]
+    satir = 0
+    for oran, coin, sym in adaylar[:20]:
+        try:
+            gecmis = kaynaklar._json(f"{base}/fundingRate?symbol={sym}&limit=42")
+        except Exception:
+            continue
+        saat = aralik.get(sym, 8)
+        gunde = 24 / saat
+        son7 = [float(g_["fundingRate"]) for g_ in gecmis[-int(7 * gunde):]]
+        if not son7:
+            continue
+        ort = sum(son7) / len(son7)
+        ort8 = ort * 8 / saat
+        yillik = ort * gunde * 365
+        ac = ort8 > 0.0001
+        sat.append(f"{'🟢 AÇ' if ac else '⚪ bekle'} {coin}: şimdi %{oran * 100:.3f}/{saat}s • 7g ort %{ort8 * 100:.3f}/8s "
+                   f"• yıllık ~%{yillik * 100:.0f} • hacim {hacim[sym] / 1e6:,.0f}M$")
+        satir += 1
+        if satir >= adet:
+            break
+    if not satir:
+        sat.append("Şu an uygun coin yok.")
+    sat += ["", "📊 Test (para_test.py): filtreli yöntem BTC/ETH/SOL/XRP/DOGE'de 15/15 dönem pozitif;",
+            "   2024–26 yılda ~%4–6, 2019–21 %23–35. Yüksek oranlar genelde birkaç gün sürer, sonra düşer.",
+            "⚠️ Riskler: paran tek borsada • ani yükselişte short tarafında teminat gerekir (1x, yedek teminat tut)",
+            "   • fonlama negatife dönebilir • giriş+çıkış maliyeti ~%0.3 (kısa süreli işlem kârı yer).",
+            "Bot işlem açmaz; tavsiye değildir."]
+    return "\n".join(sat)
+
+
 # ================================================================ 💎 elit / 🟢 fırsat (kural + uzman analizi)
 
 KIYAS_GRUP = {"kripto": "BTC", "bist": "XU100.IS", "abd": "^GSPC", "almanya": "^GDAXI"}
@@ -2850,7 +3044,7 @@ ANA_KLAVYE = {"keyboard": [["🎯 Fırsatlar", "🧠 Analiz", "⚡ İşlem plan�
               "resize_keyboard": True, "is_persistent": True}
 
 MENU_KOMUTLARI = [
-    ("menu", "Ana menü ve düğmeler"), ("misafirler", "Misafirler: arkadaşların botu kullansın"), ("elit", "💎 Elit ve 🟢 fırsatlar, fotoğraflı"), ("firsatlar", "Fırsatlar: tüm tarama seçenekleri"), ("sabah", "Sabah özeti: günün en iyi 3 fırsatı"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
+    ("menu", "Ana menü ve düğmeler"), ("misafirler", "Misafirler: arkadaşların botu kullansın"), ("elit", "💎 Elit ve 🟢 fırsatlar, fotoğraflı"), ("botportfoy", "Bot portföyü: BTC/ETH/SOL kurala göre"), ("dca", "Haftalık akıllı alım"), ("fonlama", "Fonlama arbitrajı tarayıcısı"), ("firsatlar", "Fırsatlar: tüm tarama seçenekleri"), ("sabah", "Sabah özeti: günün en iyi 3 fırsatı"), ("kod", "Botun kodunu zip olarak indir (Termux kurulumu)"), ("canli", "Canlı fırsat: nereden al, nereden sat, kaldıraç"), ("grafik", "Kural grafiği: mum, AL/SAT, stop"), ("sanal", "Sanal portföy: sinyaller sanal parayla"), ("stop", "Stoplarım: LONG işlemlerin stopları"), ("duyarlilik", "Korku/Açgözlülük, BTC hakimiyeti, fonlama"), ("taze", "Tüm piyasada yeni AL sinyalleri"), ("habernabzi", "Önemli haber bildirimi aç/kapat"), ("arastir", "Piyasa araştırması: DAX/BIST/ABD/forex/coin en iyi adaylar"), ("uzman", "Uzman analizi: trend, seviyeler, takvim, senaryo"),
     ("plan", "İşlem planı: TP, SL, kaldıraç"), ("uzmankarne", "Uzman senaryoları karnesi"),
     ("uzmanbildirim", "Otomatik uzman alarmı aç/kapat"),
     ("firsat", "Günün en çok yükselen/düşen coinleri"), ("sinyal", "Net AL / BEKLE tablosu"), ("karne", "Sinyal karnesi"),
@@ -2891,6 +3085,8 @@ MISAFIR_KLAVYE = {"keyboard": [["🎯 Fırsatlar", "🧠 Analiz", "⚡ İşlem p
 
 FIRSAT_DUGMELER = satir_dugmeler([
     ("💎 Elit + fırsatlar (analizli, fotoğraflı)", "/elit"),
+    ("💼 Bot portföyü (test: 3/3 dönem kârlı)", "/botportfoy"),
+    ("📅 Haftalık akıllı alım", "/dca"), ("💰 Fonlama arbitrajı", "/fonlama"),
     ("🎯 Canlı fırsat (listem)", "/canli"), ("🌐 Tüm piyasa", "/canli tum"), ("🆕 Taze AL", "/taze"),
     ("🔬 Borsa araştır (DAX/BIST/ABD)", "/arastir"), ("🧠 Uzman taraması", "/uzman tara"), ("🔥 Günün hareketlileri", "/firsat"),
     ("🔎 Coin tara", "/tara"), ("☀️ Sabah özeti (en iyi 3)", "/sabah")], 1)
@@ -2899,7 +3095,8 @@ MISAFIR_MENU = satir_dugmeler([
     ("🚦 Sinyaller", "/sinyal"), ("📊 Durum", "/durum"), ("🔍 Detay", "/detay"),
     ("📈 Grafik", "/grafik"), ("🌡 Duyarlılık", "/duyarlilik"), ("☀️ Sabah özeti", "/sabah"),
     ("📋 Karne", "/karne"), ("🕘 Son sinyaller", "/son"), ("⚡ Kaldıraç hesabı", "/kaldirac"),
-    ("📒 Sanal portföy", "/sanal"), ("🏛 Siyaset", "/siyaset"), ("🔔 Bildirimlerim", "/bildirimlerim"), ("❓ Yardım", "/yardim")], 3)
+    ("📒 Sanal portföy", "/sanal"), ("🏛 Siyaset", "/siyaset"), ("🔔 Bildirimlerim", "/bildirimlerim"),
+    ("💼 Bot portföyü", "/botportfoy"), ("📅 Haftalık alım", "/dca"), ("💰 Fonlama", "/fonlama"), ("❓ Yardım", "/yardim")], 3)
 
 DIGER_DUGMELER = satir_dugmeler([
     ("🚦 Sinyaller", "/sinyal"), ("📊 Durum", "/durum"), ("🔍 Detay", "/detay"),
@@ -2921,7 +3118,7 @@ MISAFIR_KOMUTLAR = {
     "/start", "/yardim", "/help", "/menu", "/firsatlar", "/durum", "/status", "/detay", "/analiz", "/uzman", "/teknik",
     "/arastir", "/araştır", "/arastirma", "/canli", "/canlı", "/canlifirsat", "/grafik", "/chart", "/plan", "/firsat",
     "/fırsat", "/tara", "/taze", "/haber", "/haberler", "/siyaset", "/duyarlilik", "/sinyal", "/karne", "/son",
-    "/kaldirac", "/uzmankarne", "/bildirimlerim", "/devam", "/elit", "/sabah", "/gunaydin", "/yenisinyaller", "/genis", "/sanal", "/kod",
+    "/kaldirac", "/uzmankarne", "/bildirimlerim", "/devam", "/elit", "/botportfoy", "/dca", "/fonlama", "/sabah", "/gunaydin", "/yenisinyaller", "/genis", "/sanal", "/kod",
 }
 
 
@@ -3431,7 +3628,7 @@ def yavas_mi(k: list[str]) -> bool:
     ic = k[2:] if k[0] == "__misafir" else k
     if not ic:
         return False
-    if ic[0] in ("/elit", "/canli", "/canlı", "/canlifirsat", "/sabah", "/gunaydin", "/rapor", "/firsat", "/fırsat", "/taze", "/haber", "/haberler", "/siyaset", "/piyasa"):
+    if ic[0] in ("/elit", "/fonlama", "/botportfoy", "/dca", "/canli", "/canlı", "/canlifirsat", "/sabah", "/gunaydin", "/rapor", "/firsat", "/fırsat", "/taze", "/haber", "/haberler", "/siyaset", "/piyasa"):
         return True
     return ic[0] in YAVAS_KOMUTLAR and len(ic) > 1
 
@@ -3620,6 +3817,20 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
             tg.gonder("Bu ayrıntının süresi doldu (bot yeniden başladı). Komutu tekrar çalıştır.")
     elif ad in ("/yenisinyaller", "/genis"):
         tg.gonder(_SON_GENIS["metin"] or "Bugünkü geniş tarama henüz yok. Şimdi taramak için: /tara hepsi")
+    elif ad in ("/botportfoy", "/botportföy", "/portfoybot"):
+        if not son_sonuc:
+            son_sonuc = hepsini_analiz_et(pairs)
+        tg.gonder(bot_portfoy_mesaji(son_sonuc))
+    elif ad in ("/dca", "/haftalik", "/haftalık"):
+        if tg.misafir_mi and arg:
+            tg.gonder("🔒 Ayarları yalnızca bot sahibi değiştirebilir.")
+        else:
+            if not son_sonuc:
+                son_sonuc = hepsini_analiz_et(pairs)
+            tg.gonder(dca_komutu(arg, son_sonuc) if not tg.misafir_mi else dca_mesaji(son_sonuc))
+    elif ad in ("/fonlama", "/funding"):
+        tg.gonder("💰 Binance vadeli fonlama oranları alınıyor...")
+        tg.gonder(fonlama_mesaji())
     elif ad in ("/elit", "/elitfirsat", "/firsatlarim"):
         elit_komutu(tg, son_sonuc)
     elif ad in ("/sabah", "/gunaydin"):
@@ -3930,6 +4141,9 @@ def calis(pairs: list[str], tg: Telegram) -> None:
                 threading.Thread(target=taze_al_kontrol, args=(tg,), daemon=True).start()
             if simdi.hour >= OZET_SAATI and son_ozet_gunu != simdi.date():
                 sabah_ozeti(tg, son_sonuc)
+                ay_ = dca_ayar()
+                if ay_["acik"] and simdi.weekday() == ay_["gun"]:
+                    tg.gonder(dca_mesaji(son_sonuc))
                 if _acik_longlar() or binance_hesap.bagli_mi():
                     kisa_gonder(tg, stop_mesaji(son_sonuc))
                 if yz.aktif() and os.environ.get("YZ_GUNLUK") == "1":
