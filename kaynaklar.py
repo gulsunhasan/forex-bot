@@ -53,7 +53,7 @@ def binance_mumlar(coin: str, interval: str, limit: int = 1000) -> list[dict]:
     for host in BINANCE_HOSTLAR:
         try:
             veri = _json(f"{host}/api/v3/klines?symbol={coin}USDT&interval={BINANCE_ARALIK[interval]}&limit={limit}")
-            return [_mum(k[0], k[1], k[2], k[3], k[4]) for k in veri]
+            return [dict(_mum(k[0], k[1], k[2], k[3], k[4]), qv=float(k[7])) for k in veri]  # qv: USDT hacmi
         except Exception as e:  # bir host engelliyse diğerini dene
             hata = e
     raise RuntimeError(f"Binance: {type(hata).__name__}")

@@ -164,3 +164,6 @@ Android ayarlarında Termux için **pil optimizasyonunu kapatın**, yoksa sistem
 - `gostergeler.py`: SMA, EMA, RSI, MACD, ATR, ADX
 - `kripto_test.py`, `forex_test.py`, `vade_test.py`, `kaldirac_test.py`, `backtest.py`: geçmiş testler (Mac'te; pandas/yfinance gerekir)
 - `baslat.sh`, `durdur.sh`: Termux başlat/durdur
+
+## BIST listesi
+`evren.BIST_TUM` Borsa İstanbul'da işlem gören tüm hisseleri tutar (2026-12, İş Yatırım listesi, Yahoo'da `.IS` ile doğrulandı). Yeni halka arzlar ve kod değişiklikleri (ör. KOZAL → TRALT) için listeyi elle güncelleyin; 210 günden az verisi olan hisseler taramada otomatik atlanır. Günlük işlem hacmi düşük (💧) hisse ve coinler taramada görünür ama fırsat listesine alınmaz.

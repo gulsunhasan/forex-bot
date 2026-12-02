@@ -62,7 +62,7 @@ import threading
 import uzman  # noqa: E402
 import yz  # noqa: E402
 
-SURUM = "10.0"
+SURUM = "10.1"
 KLASOR = Path(__file__).resolve().parent
 DURUM_DOSYASI = KLASOR / "signal_state.json"
 LOG_DOSYASI = KLASOR / "signals.log"
@@ -114,7 +114,7 @@ except ImportError:
 
 # ================================================================ veri
 
-BIST_SET, ABD_SET = set(evren.BIST), set(evren.ABD)
+BIST_SET, ABD_SET = set(evren.BIST_TUM), set(evren.ABD)
 ALMANYA_SET = {x.split(".")[0] for x in evren.ALMANYA}
 BINANCE_SET: set[str] = set()  # geniş taramada güncellenir
 
@@ -172,9 +172,10 @@ def yahoo(pair: str, interval: str, rng: str) -> list[dict]:
            f"?interval={interval}&range={rng}")
     r = http_json(url)["chart"]["result"][0]
     q = r["indicators"]["quote"][0]
+    hacim = q.get("volume") or [None] * len(r["timestamp"])
     return [
-        {"t": datetime.fromtimestamp(t, timezone.utc), "o": o, "h": h, "l": l, "c": c}
-        for t, o, h, l, c in zip(r["timestamp"], q["open"], q["high"], q["low"], q["close"])
+        {"t": datetime.fromtimestamp(t, timezone.utc), "o": o, "h": h, "l": l, "c": c, "v": v or 0}
+        for t, o, h, l, c, v in zip(r["timestamp"], q["open"], q["high"], q["low"], q["close"], hacim)
         if None not in (o, h, l, c)
     ]
 
@@ -684,7 +685,10 @@ def _tek_tarama(sembol: str, kripto: bool) -> dict | None:
             m = kapanmis(yahoo(sembol, "1d", "2y"), "1d")
         if len(m) < 210:
             return None
-        sonuc = {"fiyat": m[-1]["c"], "zaman": m[-1]["t"].strftime("%Y-%m-%d"), "sembol": sembol, "kripto": kripto}
+        son20 = m[-20:]
+        ciro = sum(x.get("qv", x["c"] * x.get("v", 0)) for x in son20) / len(son20)  # günlük ortalama işlem hacmi (para)
+        sonuc = {"fiyat": m[-1]["c"], "zaman": m[-1]["t"].strftime("%Y-%m-%d"), "sembol": sembol, "kripto": kripto,
+                 "ciro": ciro}
         for v in ("orta", "uzun"):
             if sembol.endswith("=X"):
                 poz, d = strateji.forex_pozisyonlar(m, **FOREX_AYAR)
@@ -710,7 +714,7 @@ def genis_tara(grup: str) -> dict[str, dict]:
     """grup: kripto | bist | abd | almanya | forex. {gösterilen ad: sonuç}."""
     from concurrent.futures import ThreadPoolExecutor
     if grup == "kripto":
-        coinler = evren.binance_coinler()
+        coinler = evren.binance_coinler(min_hacim=0)  # Binance'te USDT ile işlem gören TÜM coinler
         BINANCE_SET.update(c for c, _ in coinler)
         isler = [(c, c, True, izl) for c, izl in coinler]
     else:
@@ -720,12 +724,21 @@ def genis_tara(grup: str) -> dict[str, dict]:
             yh = f"{x}.IS" if grup == "bist" else f"{x}=X" if grup == "forex" else x
             isler.append((x.replace(".DE", ""), yh, False, False))
     out = {}
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=10) as ex:
         for (ad, _, _, izl), sonuc in zip(isler, ex.map(lambda i: _tek_tarama(i[1], i[2]), isler)):
             if sonuc:
                 sonuc["izlemede"] = izl
+                sonuc["dusuk_hacim"] = sonuc.get("ciro", 0) < MIN_CIRO.get(grup, 0)
                 out[ad] = sonuc
+    TARAMA_DOGRULAMA[grup] = {"liste": len(isler), "analiz": len(out),
+                             "dusuk_hacim": sum(1 for v in out.values() if v["dusuk_hacim"]),
+                             "zaman": datetime.now().strftime("%d.%m %H:%M")}
     return out
+
+
+# Günlük ortalama işlem hacmi bunun altındaysa 💧 düşük hacim: taramada görünür, fırsat/elit listesine girmez.
+MIN_CIRO = {"kripto": 1_000_000, "bist": 20_000_000, "abd": 20_000_000, "almanya": 5_000_000}  # USDT / TL / $ / €
+TARAMA_DOGRULAMA: dict[str, dict] = {}
 
 
 GRUP_AD = {"kripto": "₿ Binance coinleri", **{k: v[0] for k, v in evren.GRUPLAR.items()}}
@@ -744,16 +757,25 @@ def genis_tarama_mesaji(grup: str, sonuc: dict[str, dict], ust: str = "") -> str
     orta = sorted(((k, v) for k, v in sonuc.items() if v["uzun"] == "NAKİT" and v["orta"] != "NAKİT"),
                   key=lambda x: -x[1]["degisim"])
     sat = [ust or f"🔎 {GRUP_AD[grup]} — {len(sonuc)} sembol", ""]
+    dg = TARAMA_DOGRULAMA.get(grup)
+    if dg:
+        sat.insert(1, f"✔️ Doğrulama: listede {dg['liste']} • analiz edilen {dg['analiz']} "
+                      f"(kalanı yeni/veri yok, 210 günden az) • 💧 düşük hacim {dg['dusuk_hacim']}")
     sat.append(f"Uzun vade sinyalde ({len(trend)}):")
-    for k, v in trend:
+    trend.sort(key=lambda kv: (kv[1].get("dusuk_hacim", False), -kv[1]["degisim"]))
+    for k, v in trend[:40]:
         ek = f" stop {kasa.sayi(v['stop'])}" if v.get("stop") else ""
-        sat.append(f"{etiket[v['uzun']]} {k}{' ⚠️' if v.get('izlemede') else ''} 3ay {v['degisim'] * 100:+.0f}%{ek}")
+        sat.append(f"{etiket[v['uzun']]} {k}{' ⚠️' if v.get('izlemede') else ''}{' 💧' if v.get('dusuk_hacim') else ''}"
+                   f" 3ay {v['degisim'] * 100:+.0f}%{ek}")
+    if len(trend) > 40:
+        sat.append(f"(+{len(trend) - 40} sembol daha; 💧 düşük hacimliler sonda)")
     if not trend:
         sat.append("  yok")
     if orta:
         sat += ["", f"Sadece orta vade sinyalde ({len(orta)}): " + ", ".join(
             f"{etiket[v['orta']]}{k}" for k, v in orta[:40])]
-    sat += ["", f"🟡 Bekle (alım yok): {len(sonuc) - len(trend) - len(orta)} sembol", GRUP_NOT[grup]]
+    sat += ["", f"🟡 Bekle (alım yok): {len(sonuc) - len(trend) - len(orta)} sembol", GRUP_NOT[grup],
+            "💧 = günlük işlem hacmi düşük: fiyatı kolay oynar, fırsat listesine alınmaz."]
     return "\n".join(sat)
 
 
@@ -1174,6 +1196,8 @@ def arastirma_sembolleri(grup: str) -> list[str]:
         coinler = evren.binance_coinler()
         BINANCE_SET.update(c for c, _ in coinler)
         return [c for c, _ in coinler[:40]]
+    if grup == "bist":  # uzman araştırması sembol başına 3 veri çeker: en likit BIST 50 ile sınırlı
+        return list(evren.BIST)
     return list(evren.GRUPLAR[grup][1])
 
 
@@ -1501,7 +1525,7 @@ def _adaylar(son_sonuc: list[dict], tum: dict[str, dict] | None) -> list[dict]:
                             "sma": d.get("sma"), "bekle_zirve": d.get("bekle_zirve"), "neden": d.get("neden", ""),
                             "rsi": d.get("rsi"), "adx": d.get("adx"), "gun": d.get("gun"), "etiket": "1g",
                             "grup": grup, "listede": False, "sembol": v.get("sembol", ad), "kripto": v.get("kripto"),
-                            "izlemede": v.get("izlemede", False)})
+                            "izlemede": v.get("izlemede", False) or v.get("dusuk_hacim", False)})
     return out
 
 
@@ -2426,8 +2450,8 @@ def taze_adaylar(son_sonuc: list[dict], tum: dict | None, gun_sinir: int = FIRSA
                and (not x["sma"] or x["fiyat"] / x["sma"] - 1 <= strateji.KRIPTO_VADELER[x["vade"]]["stop"] * 0.6)]
     adaylar.sort(key=lambda x: (x["vade"] != "uzun", x["gun"]))
     for x in adaylar:
-        if x["ad"] not in gorulen:
-            gorulen.add(x["ad"])
+        if x["sembol"] not in gorulen:
+            gorulen.add(x["sembol"])
             secilen.append(x)
     return secilen
 
@@ -2587,7 +2611,7 @@ def firsat_bildirimi(tg, tum: dict) -> None:
     kayit = {k: v for k, v in (kayit or {}).items() if v.get("zaman", "") >= (datetime.now() - timedelta(days=10)).isoformat()}
     yeni = []
     for d in sonuc:
-        anahtar = f"{d['x']['ad']}|{d['x']['vade']}"
+        anahtar = f"{d['x']['sembol']}|{d['x']['vade']}"
         eski = kayit.get(anahtar, {}).get("sinif")
         sinif = "elit" if d["elit"] else "firsat"
         if eski == sinif or eski == "elit":
