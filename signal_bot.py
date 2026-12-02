@@ -3276,6 +3276,62 @@ def detay_grafigi(tg, pair: str) -> None:
         print(f"  detay grafiği hatası: {type(e).__name__}")
 
 
+# İddaa botu aynı tablette ayrı klasörde çalışır. Bu bot ona DOKUNMAZ; yalnızca dosyalarını okuyup
+# sahibe zip olarak yollar (kullanıcı tablete gitmeden kodu ve kupon geçmişini paylaşabilsin diye).
+IDDAA_KLASOR = Path(os.environ.get("IDDAA_KLASOR", str(Path.home() / "bot")))
+IDDAA_ATLA = {"__pycache__", "cache", ".git"}
+IDDAA_UZANTI = {".py", ".json", ".txt", ".sh", ".csv", ".md", ".log"}
+IDDAA_DOSYA_SINIR = 5_000_000      # dosya başına
+IDDAA_TOPLAM_SINIR = 40_000_000    # Telegram belge sınırı 50 MB
+# Paylaşılan pakette token/anahtar kalmasın: Telegram token, Google/xAI/Anthropic/OpenAI anahtarı biçimleri
+GIZLI_DESENLER = (r"\d{8,10}:[A-Za-z0-9_\-]{30,}", r"AIza[0-9A-Za-z_\-]{30,}", r"xai-[0-9A-Za-z]{20,}",
+                  r"sk-ant-[0-9A-Za-z_\-]{20,}", r"sk-[0-9A-Za-z_\-]{20,}")
+
+
+def gizlileri_ort(metin: str) -> tuple[str, int]:
+    import re
+    toplam = 0
+    for desen in GIZLI_DESENLER:
+        metin, n = re.subn(desen, "GIZLENDI", metin)
+        toplam += n
+    return metin, toplam
+
+
+def iddaa_paketi(klasor: Path = None) -> tuple[bytes, str, str] | None:
+    """İddaa botu klasörünü zip'ler (metin dosyaları, büyük/önbellek dosyaları hariç, anahtarlar gizlenmiş).
+    Döner: (zip baytları, dosya adı, özet) ya da klasör yoksa None."""
+    import io
+    import zipfile
+    klasor = klasor or IDDAA_KLASOR
+    if not klasor.is_dir():
+        return None
+    tampon, eklenen, atlanan, gizlenen, toplam = io.BytesIO(), 0, 0, 0, 0
+    with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
+        for yol in sorted(klasor.rglob("*")):
+            goreli = yol.relative_to(klasor)
+            if not yol.is_file() or any(p in IDDAA_ATLA for p in goreli.parts):
+                continue
+            if yol.suffix.lower() not in IDDAA_UZANTI or yol.stat().st_size > IDDAA_DOSYA_SINIR \
+                    or toplam + yol.stat().st_size > IDDAA_TOPLAM_SINIR:
+                atlanan += 1
+                continue
+            try:
+                metin, n = gizlileri_ort(yol.read_text(errors="replace"))
+            except OSError:
+                atlanan += 1
+                continue
+            gizlenen += n
+            veri = metin.encode()
+            toplam += len(veri)
+            z.writestr(str(goreli), veri)
+            eklenen += 1
+    ozet = (f"🎲 İddaa botu dosyaları: {eklenen} dosya"
+            + (f", {atlanan} dosya atlandı (büyük ya da metin değil)" if atlanan else "")
+            + (f", {gizlenen} anahtar/token GİZLENDİ" if gizlenen else "")
+            + ".\nBu dosyayı Claude sohbetine ekleyebilirsin. İddaa botuna dokunulmadı.")
+    return tampon.getvalue(), f"iddaa_bot_{datetime.now():%Y%m%d_%H%M}.zip", ozet
+
+
 def kod_paketi() -> tuple[bytes, str] | None:
     """Git'te izlenen dosyalardan zip (gizli/kişisel dosyalar, .env, durum dosyaları girmez)."""
     r_ = subprocess.run(["git", "archive", "--format=zip", "--prefix=forex-bot/", "HEAD"], cwd=KLASOR,
@@ -3413,7 +3469,7 @@ DIGER_DUGMELER = satir_dugmeler([
     ("🤖 Yapay zekâ", "/yz"), ("🏛 Siyaset", "/siyaset"), ("🔗 Binance", "/binance"),
     ("💵 Sermaye gir", "/nakit"), ("⏱ Vade bildirimleri", "/vade"), ("🩺 Sağlık", "/saglik"),
     ("🗄 Yedek al", "/yedek"), ("🔄 Güncelle", "/guncelle"), ("📦 Kodu indir", "/kod"),
-    ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı", "/anahtar"), ("👥 Misafirler", "/misafirler"), ("📜 Tüm komutlar", "/komutlar"), ("❓ Yardım", "/yardim")], 3)
+    ("🎲 İddaa dosyaları", "/iddaadosya"), ("🤖 YZ seç", "/yzsec"), ("🔑 YZ anahtarı", "/anahtar"), ("👥 Misafirler", "/misafirler"), ("📜 Tüm komutlar", "/komutlar"), ("❓ Yardım", "/yardim")], 3)
 
 
 # ================================================================ misafirler
@@ -4040,6 +4096,12 @@ def komut_isle(k: list[str], pairs: list[str], tg: Telegram, son_sonuc: list[dic
             tg.gonder("❗ Kod paketi oluşturulamadı.\n\n" + KOD_ACIKLAMA)
         elif not tg.dosya_gonder(paket[1], paket[0], KOD_ACIKLAMA[:1000], "application/zip"):
             tg.gonder("❗ Dosya gönderilemedi.\n\n" + KOD_ACIKLAMA)
+    elif ad in ("/iddaadosya", "/iddaa"):
+        paket = iddaa_paketi()
+        if not paket:
+            tg.gonder(f"❗ İddaa botu klasörü bulunamadı ({IDDAA_KLASOR}).")
+        elif not tg.dosya_gonder(paket[1], paket[0], paket[2][:1000], "application/zip"):
+            tg.gonder("❗ Dosya gönderilemedi (internet ya da boyut). Tekrar dene.")
     elif ad == "/siyaset":
         tg.gonder(siyaset_mesaji())
     elif ad in ("/yz", "/ai", "/sor"):

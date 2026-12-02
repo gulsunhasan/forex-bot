@@ -69,6 +69,7 @@ Yazmana gerek yok: alttaki **kalıcı düğmeler** (Durum, Detay, Analiz, Haber,
 | `/binance` | Binance pozisyonların **salt okunur**: K/Z, likidasyon, kuralın stopu. Bağlamak için `/anahtar binance` (sadece *Enable Reading* izinli anahtar; bot emir vermez). `/binance sil` bağlantıyı kaldırır |
 | `/saglik` | çalışma süresi, son kontrol, veri kaynakları, hatalar, Telegram, disk, pil (Termux:API varsa) |
 | `/vade`, `/kapat kisa`, `/ac kisa` | vade bildirimlerini aç/kapat |
+| `/iddaadosya` | aynı tabletteki iddaa botunun dosyalarını zip olarak Telegram'a yollar (yalnızca okur; token/anahtarlar gizlenir) |
 | `/guncelle` | GitHub'dan günceller, yeni kod açılmazsa eski sürüme döner, botu yeniden başlatır |
 
 Her gün saat 09:00'da özet gönderir. Bot çökerse `baslat.sh` içindeki bekçi 30 sn sonra yeniden başlatır.
