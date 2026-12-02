@@ -104,7 +104,10 @@ echo 'export TELEGRAM_CHAT_ID="NUMARA"' >> ~/.forexbot.env
 ```
 </details>
 
-### Botu başka birine vermek
+### Arkadaşın senin botunu kullansın (misafir, kurulum yok)
+Arkadaşın Telegram'da botunu bulup `/start` yazar → sana **✅ Onayla / ❌ Reddet** sorulur. Onaylarsan sinyalleri, fırsatları, analizleri, grafikleri ve haberleri görür; yeni sinyaller ve sabah özeti ona da gelir. **Kasanı, işlemlerini, Binance'ini, anahtarlarını ve ayarları göremez**, ücretli yapay zekâyı kullanamaz. Liste ve çıkarma: ☰ Menü → 👥 Misafirler (`/misafirler`). Botun adresi de orada yazar.
+
+### Botu başka birine vermek (kendi kopyası)
 Bot yalnızca `TELEGRAM_CHAT_ID`'deki kişiye cevap verir; başkası sizin botunuza yazarsa **cevap gelmez** (güvenlik: kasa, Binance, işlemler kişiseldir). O kişi kendi telefonuna/tabletine kurmalı:
 1. Termux kur → yukarıdaki 1. ve 2. adım (paketler + `git clone`).
 2. Kendi botunu @BotFather'dan oluştur → `python kurulum.py`.
